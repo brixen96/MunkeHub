@@ -17,6 +17,7 @@ local defaults = {
     relayJSON = "",  -- relayed guild stats array (read by the helper)
     bagsJSON = "",   -- bag contents aggregated by itemID (helper path ONLY)
     questJSON = "",  -- quest log + objectives (helper path ONLY — Quests tab)
+    recipesJSON = "", -- learned recipe spell IDs (helper path ONLY — Guides tab)
 }
 
 local function Print(msg)
@@ -344,11 +345,78 @@ local function BuildQuestJSON()
         xp, xpMax, table.concat(parts, ","))
 end
 
+-- Learned recipe spell IDs for the Guides tab ("which recipes do I still
+-- need?"). C_TradeSkillUI APIs — verified in the client's own ForeverFishing/
+-- MasterChefData.lua: GetProfessionSpells(skillLineID) returns the profession's
+-- spell list (MasterChef treats every returned spell as KNOWN), and
+-- GetRecipeInfo(id).learned tells us the rest. Helper path ONLY.
+local RECIPE_PROFESSIONS = {
+    171, -- Alchemy
+    164, -- Blacksmithing
+    333, -- Enchanting
+    202, -- Engineering
+    165, -- Leatherworking
+    197, -- Tailoring
+    185, -- Cooking
+    356, -- Fishing
+    129, -- First Aid
+    186, -- Mining
+    182, -- Herbalism
+    393, -- Skinning
+}
+
+local function BuildRecipesJSON()
+    local api = C_TradeSkillUI
+    if not api then return "" end
+    local known = {}
+    local order = {}
+
+    local function add(id)
+        if type(id) == "number" and id > 0 and not known[id] then
+            known[id] = true
+            order[#order + 1] = id
+        end
+    end
+
+    -- 1. spells the character has trained (profession spell lists)
+    if api.GetProfessionSpells then
+        for _, skillLineID in ipairs(RECIPE_PROFESSIONS) do
+            local ok, spells = pcall(api.GetProfessionSpells, skillLineID)
+            if ok and type(spells) == "table" then
+                for _, id in ipairs(spells) do add(id) end
+            end
+        end
+    end
+
+    -- 2. recipes marked learned in the recipe cache (covers untrained-but-known)
+    if api.GetAllRecipeIDs and api.GetRecipeInfo then
+        local ok, ids = pcall(api.GetAllRecipeIDs)
+        if ok and type(ids) == "table" then
+            for _, id in ipairs(ids) do
+                if type(id) == "number" then
+                    local ok2, info = pcall(api.GetRecipeInfo, id)
+                    if ok2 and type(info) == "table" and info.learned == true then add(id) end
+                end
+            end
+        end
+    end
+
+    if #order == 0 then return "" end
+    local parts = {}
+    for _, id in ipairs(order) do parts[#parts + 1] = tostring(id) end
+    local name = UnitName("player") or ""
+    local realm = GetRealmName() or ""
+    local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
+    return string.format('{"name":"%s","realm":"%s","ids":[%s]}',
+        esc(name), esc(realm), table.concat(parts, ","))
+end
+
 local function SyncStats()
     MunkeHubDB.syncJSON = BuildSyncJSON(true)
     MunkeHubDB.detailJSON = BuildDetailJSON()
     MunkeHubDB.bagsJSON = BuildBagsJSON()
     MunkeHubDB.questJSON = BuildQuestJSON()
+    MunkeHubDB.recipesJSON = BuildRecipesJSON()
     if RequestTimePlayed then RequestTimePlayed() end -- fills played via TIME_PLAYED_MSG
     Print("stats saved — the helper uploads them (or /reload to flush now).")
 end
@@ -443,6 +511,11 @@ core:SetScript("OnEvent", function(self, event, ...)
             MunkeHubDB.detailJSON = BuildDetailJSON()
             MunkeHubDB.bagsJSON = BuildBagsJSON()
             MunkeHubDB.questJSON = BuildQuestJSON()
+            MunkeHubDB.recipesJSON = BuildRecipesJSON()
+            -- the recipe cache loads lazily — rebuild once it's warm
+            C_Timer.After(15, function()
+                if MunkeHubDB then MunkeHubDB.recipesJSON = BuildRecipesJSON() end
+            end)
         end
         -- played time is async: ask for it, TIME_PLAYED_MSG fills it in
         if RequestTimePlayed then RequestTimePlayed() end

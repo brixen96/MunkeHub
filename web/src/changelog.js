@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.37",
+    date: "2026-11-25",
+    entries: [
+      "Guides: every profession now has a 📖 Recipes list — all 2,250 recipes with skill level, source (trainer/drop/vendor/quest) and where to learn it, searchable by name, reagent, NPC or zone.",
+      "Learned recipes sync from the game: ✓ what you know, ✗ what's left, with counts per profession (needs /reload + helper restart once).",
+    ],
+  },
+  {
     version: "0.8.36",
     date: "2026-11-20",
     entries: [

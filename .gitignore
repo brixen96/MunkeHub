@@ -35,3 +35,6 @@ api/preview_*.json
 api/preview.db
 
 .brave-test/
+
+# Runtime caches (icons/models/talents fetched lazily by the API)
+data/

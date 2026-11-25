@@ -9,7 +9,7 @@ async function get(path) {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.36";
+export const WEB_VERSION = "0.8.37";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -76,6 +76,8 @@ export const api = {
   // Leveling route brackets for a level + race (facts from guides.md sources).
   leveling: (level, race) =>
     get(`/leveling?level=${level}&race=${encodeURIComponent(race || "")}`),
+  // Learned recipe spell IDs for a character (Guides tab recipe list).
+  recipes: (name) => get(`/recipes?name=${encodeURIComponent(name)}`),
   // Guild Board: crafting orders + events (reads public, writes member token).
   board: () => get("/board"),
   boardOrderAdd: (data, token) =>

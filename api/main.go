@@ -25,7 +25,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.36"
+const version = "0.8.37"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -110,6 +110,10 @@ func main() {
 		// Quest log: helper uploads (token), website reads + AI advice (public)
 		api.POST("/characters/quests", requireToken(db), func(c *gin.Context) { upsertQuests(c, db) })
 		api.GET("/quests", func(c *gin.Context) { questLogHandler(c, db) })
+
+		// Learned recipes (Guides tab): helper uploads (token), website reads
+		api.POST("/characters/recipes", requireToken(db), func(c *gin.Context) { upsertRecipes(c, db) })
+		api.GET("/recipes", func(c *gin.Context) { recipesHandler(c, db) })
 		api.GET("/quests/overlap", func(c *gin.Context) { questOverlapHandler(c, db) })
 		api.GET("/quests/advice", func(c *gin.Context) { questAdviceHandler(c, db) })
 		// Leveling route facts (scraped from guides.md sources — facts only)
@@ -294,6 +298,13 @@ func migrate(db *sql.DB) error {
 			PRIMARY KEY (event_id, name)
 		);
 		CREATE TABLE IF NOT EXISTS quest_logs (
+			name       TEXT NOT NULL,
+			realm      TEXT NOT NULL DEFAULT '',
+			body       TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+			PRIMARY KEY (name, realm)
+		);
+		CREATE TABLE IF NOT EXISTS learned_recipes (
 			name       TEXT NOT NULL,
 			realm      TEXT NOT NULL DEFAULT '',
 			body       TEXT NOT NULL,

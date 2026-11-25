@@ -29,7 +29,7 @@
         <button :class="{ active: tab === 'news' }" @click="tab = 'news'">
           Announcements
         </button>
-        <button :class="{ active: tab === 'guides' }" @click="tab = 'guides'">
+        <button :class="{ active: tab === 'guides' }" @click="openGuides">
           Guides
         </button>
         <button :class="{ active: tab === 'quests' }" @click="tab = 'quests'; loadQuests()">
@@ -464,6 +464,58 @@
                         <td class="num nowrap" :class="{ 'shop-have-cell': r.have > 0 }">{{ r.have || '—' }}</td>
                         <td class="num nowrap">{{ r.priced ? fmtMoney(r.price || 0) : '—' }}</td>
                         <td class="num nowrap ah-gold">{{ r.need > 0 && r.priced ? fmtMoney(r.cost) : '—' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </details>
+
+                <!-- recipe list: learned vs still to learn, searchable -->
+                <details v-if="recipeList(g).length" class="gsec" open>
+                  <summary class="guide-h4">📖 Recipes
+                    <span class="hint">— {{ recipeKnownCount(g) }}/{{ recipeList(g).length }} learned</span>
+                  </summary>
+                  <div class="recipe-bar">
+                    <input v-model="recipeQuery" class="recipe-search" type="search"
+                           placeholder="Search recipe, reagent, NPC, zone…" aria-label="Search recipes">
+                    <div class="recipe-filters">
+                      <button class="chip" :class="{ active: recipeFilter === 'all' }"
+                              @click="recipeFilter = 'all'">All {{ recipeList(g).length }}</button>
+                      <button class="chip" :class="{ active: recipeFilter === 'known' }"
+                              @click="recipeFilter = 'known'">✓ {{ recipeKnownCount(g) }}</button>
+                      <button class="chip" :class="{ active: recipeFilter === 'missing' }"
+                              @click="recipeFilter = 'missing'">✗ {{ recipeList(g).length - recipeKnownCount(g) }}</button>
+                    </div>
+                  </div>
+                  <p v-if="learnedLoading" class="step-note">Loading your recipes…</p>
+                  <p v-else-if="learnedIds === null" class="step-note">
+                    No recipe sync yet — /reload in game, then restart the helper.
+                  </p>
+                  <p v-if="!recipeRows(g).length" class="step-note">No recipes match “{{ recipeQuery }}”.</p>
+                  <table v-else class="guide-table recipe-table">
+                    <thead>
+                      <tr><th>Recipe</th><th class="num">Skill</th><th>Source</th><th>Where to learn</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="r in recipeRows(g)" :key="r.id" :class="{ 'recipe-known': r.known }">
+                        <td>
+                          <span class="recipe-state" :title="r.known ? 'Learned' : 'Not learned yet'">{{ r.known ? '✓' : '✗' }}</span>
+                          <a v-if="r.id" :href="'https://www.wowhead.com/forever/spell=' + r.id"
+                             data-wowhead="" target="_blank" rel="noopener">{{ r.n }}</a>
+                          <span v-else>{{ r.n }}</span>
+                          <span v-if="r.it" class="recipe-teach">
+                            · from
+                            <a :href="wowheadItem(r.it)" data-wowhead="" target="_blank" rel="noopener">item</a>
+                          </span>
+                        </td>
+                        <td class="num nowrap">{{ r.s || '—' }}</td>
+                        <td class="nowrap">
+                          <span v-for="(s, si) in r.src" :key="si" class="recipe-src">{{ si ? ' · ' : '' }}{{ s }}</span>
+                          <span v-if="!r.src.length" class="hint">—</span>
+                        </td>
+                        <td>
+                          <span v-for="(w, wi) in r.where" :key="wi" class="recipe-where">{{ wi ? ' · ' : '' }}{{ w }}</span>
+                          <span v-if="!r.where.length" class="hint">{{ r.src.includes('Trainer') ? 'any profession trainer' : '—' }}</span>
+                        </td>
                       </tr>
                     </tbody>
                   </table>
@@ -1616,6 +1668,7 @@
 import { api, WEB_VERSION } from "./api";
 import { CHANGELOG } from "./changelog";
 import { GUIDES } from "./guides";
+import { RECIPES } from "./recipes";
 import { GUIDES_EXTRA } from "./guides-extra";
 
 // WoW class colours — iconic, instantly readable for players
@@ -1722,6 +1775,11 @@ export default {
       guidePrices: null, // item_id -> {min, avg7, units, sold24h}
       guideBags: null, // item_id -> {n, chars} (merged guild bag scans)
       guideProgress: loadGuideProgress(), // guideId -> [tier ranges done]
+      // recipe list (searchable learned/unlearned per profession)
+      recipeQuery: "", // search box text
+      recipeFilter: "all", // all | known | missing
+      learnedIds: null, // Set of learned recipe spell IDs (selected char)
+      learnedLoading: false,
       // presence: name -> {online, last_seen} (helper heartbeats)
       presence: {},
       // Guild Board: crafting orders + events
@@ -1833,6 +1891,7 @@ export default {
     // Guides: merged bag scans ("we already have this") + default guide prices.
     this.loadGuideBags();
     this.loadGuideData();
+    this.loadRecipes();
     // presence dots + Guild Board (presence refreshes every 30s for live dots)
     this.loadPresence();
     this.presenceTimer = setInterval(() => this.loadPresence(), 30000);
@@ -2335,9 +2394,14 @@ export default {
       return `${Math.floor(h / 24)}d ago`;
     },
     // --- Guides tab: live prices, bags, progress, crafters ----------------
+    openGuides() {
+      this.tab = "guides";
+      this.loadRecipes(); // re-check in case the selected character changed
+    },
     selectGuide(id) {
       this.guideSel = id;
       this.loadGuideData();
+      this.loadRecipes();
     },
     // Prices for every item the visible guide references (one batched call).
     async loadGuideData() {
@@ -2450,6 +2514,63 @@ export default {
           .split(",")
           .some((p) => p.trim().toLowerCase() === want)
       );
+    },
+    // --- recipe list (Guides tab) -----------------------------------------
+    // All recipes for a guide (static facts from recipes.js).
+    recipeList(g) {
+      const set = RECIPES[g.id];
+      return (set && set.r) || [];
+    },
+    recipeKnownCount(g) {
+      if (!this.learnedIds) return 0;
+      return this.recipeList(g).filter((r) => this.learnedIds.has(r.id)).length;
+    },
+    // Filtered + searched rows for the recipe table.
+    recipeRows(g) {
+      let rows = this.recipeList(g).map((r) => ({
+        ...r,
+        known: this.learnedIds ? this.learnedIds.has(r.id) : false,
+      }));
+      if (this.recipeFilter === "known") rows = rows.filter((r) => r.known);
+      else if (this.recipeFilter === "missing") rows = rows.filter((r) => !r.known);
+      const q = this.recipeQuery.trim().toLowerCase();
+      if (q) {
+        rows = rows.filter((r) =>
+          r.n.toLowerCase().includes(q) ||
+          (r.src || []).some((s) => s.toLowerCase().includes(q)) ||
+          (r.where || []).some((w) => w.toLowerCase().includes(q)) ||
+          (r.rg || []).some(([id]) => this.itemName(id).toLowerCase().includes(q))
+        );
+      }
+      return rows;
+    },
+    // item id -> name lookup for reagent search (built lazily from recipes.js)
+    itemName(id) {
+      if (!this._itemName) {
+        this._itemName = {};
+        Object.values(RECIPES).forEach((set) =>
+          (set.r || []).forEach((r) => {
+            if (r.mk && r.n && !this._itemName[r.mk]) this._itemName[r.mk] = r.n;
+          })
+        );
+      }
+      return this._itemName[id] || "";
+    },
+    // Load the selected character's learned recipe IDs (once per character).
+    async loadRecipes() {
+      const name = this.questName || (this.characters[0] && this.characters[0].name);
+      if (!name) return;
+      if (this._recipesFor === name && this.learnedIds) return;
+      this.learnedLoading = true;
+      try {
+        const res = await api.recipes(name);
+        this.learnedIds = new Set(res.ids || []);
+        this._recipesFor = name;
+      } catch {
+        this.learnedIds = null;
+      } finally {
+        this.learnedLoading = false;
+      }
     },
     classColor(c) {
       return CLASS_COLORS[(c.class || "").toLowerCase()] || "var(--ink)";
@@ -5103,6 +5224,69 @@ details[open] > summary.guide-h4::after {
 }
 .shop-list a:hover {
   color: var(--gold-bright);
+}
+/* recipe list (Guides tab) */
+.recipe-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.6rem;
+}
+.recipe-search {
+  flex: 1 1 240px;
+  min-width: 180px;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.85rem;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+}
+.recipe-search:focus {
+  outline: none;
+  border-color: var(--gold-bright);
+}
+.recipe-filters {
+  display: flex;
+  gap: 0.35rem;
+}
+.recipe-filters .chip.active {
+  background: var(--gold-bright);
+  color: #1a1410;
+  border-color: var(--gold-bright);
+}
+.recipe-table td {
+  vertical-align: top;
+}
+.recipe-state {
+  display: inline-block;
+  width: 1.1em;
+  font-weight: 700;
+}
+.recipe-known .recipe-state {
+  color: #7fd18a;
+}
+.recipe-table tr:not(.recipe-known) .recipe-state {
+  color: #d08a8a;
+}
+.recipe-table tr:not(.recipe-known) td:first-child a {
+  opacity: 0.9;
+}
+.recipe-src {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--gold-bright);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.recipe-where {
+  font-size: 0.8rem;
+  color: var(--ink);
+}
+.recipe-teach {
+  font-size: 0.75rem;
+  opacity: 0.75;
 }
 /* leveling steps */
 .step {
