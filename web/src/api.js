@@ -9,7 +9,7 @@ async function get(path) {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.37";
+export const WEB_VERSION = "0.8.38";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -78,6 +78,14 @@ export const api = {
     get(`/leveling?level=${level}&race=${encodeURIComponent(race || "")}`),
   // Learned recipe spell IDs for a character (Guides tab recipe list).
   recipes: (name) => get(`/recipes?name=${encodeURIComponent(name)}`),
+  // Craft Planner: your synced skill + Legacy ranks, the plan, the talent table.
+  craftState: (name) => get(`/craft/state?name=${encodeURIComponent(name)}`),
+  craftPlan: (profession, name, sort = "profit", filter = "") =>
+    get(
+      `/craft/plan?profession=${profession}&name=${encodeURIComponent(name)}` +
+        `&sort=${sort}${filter ? "&filter=" + filter : ""}`
+    ),
+  craftTalents: (name) => get(`/craft/talents?name=${encodeURIComponent(name)}`),
   // Guild Board: crafting orders + events (reads public, writes member token).
   board: () => get("/board"),
   boardOrderAdd: (data, token) =>

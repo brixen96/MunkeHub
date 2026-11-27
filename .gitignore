@@ -38,3 +38,12 @@ api/preview.db
 
 # Runtime caches (icons/models/talents fetched lazily by the API)
 data/
+icons/
+
+# Local test artifacts
+api/.testtoken
+api/test_*.db*
+helper/helper.exe
+
+# Editor
+*.code-workspace

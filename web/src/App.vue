@@ -41,6 +41,9 @@
         <button :class="{ active: tab === 'ah' }" @click="tab = 'ah'">
           Auction House<span v-if="watchDealsCount" class="nav-badge">{{ watchDealsCount }}</span>
         </button>
+        <button :class="{ active: tab === 'craft' }" @click="tab = 'craft'; loadCraftPlan()">
+          Craft Planner
+        </button>
         <button :class="{ active: tab === 'changelog' }" @click="tab = 'changelog'">
           Changelog
         </button>
@@ -1318,6 +1321,117 @@
         </div>
       </section>
 
+      <!-- ================= CRAFT PLANNER ================= -->
+      <section v-show="tab === 'craft'">
+        <div class="panel">
+          <h2 class="panel-title">Craft Planner</h2>
+          <p class="muted">
+            Every recipe in a profession, priced from the live auction house —
+            reagent cost, sale price, the auction house cut and what you keep.
+            Your Legacy talents are folded into the maths.
+          </p>
+
+          <div class="guide-chips">
+            <button v-for="p in craftProfs" :key="p.id" class="chip"
+                    :class="{ active: craftProf === String(p.id) }"
+                    @click="loadCraftPlan(String(p.id))">{{ p.name }}</button>
+          </div>
+
+          <p v-if="craftError" class="error">{{ craftError }}</p>
+          <p v-else-if="!craftLoaded" class="muted">Loading recipe profits…</p>
+          <p v-else-if="!craftPlan" class="muted">
+            No prices for this profession yet — the auction poller fills them within the hour.
+          </p>
+          <template v-else>
+            <details class="gsec" open>
+              <summary class="guide-h4">
+                Profits — {{ craftPlan.rows.length }} recipes
+                <span v-if="craftPlan.skill"> · your skill {{ craftPlan.skill }}/300</span>
+              </summary>
+              <p class="ah-note">
+                Profit = sale × (1 − {{ Math.round((craftPlan.auction_cut || 0.05) * 100) }}% cut)
+                <span v-if="craftPlan.yield_bonus"> × (1 + {{ Math.round(craftPlan.yield_bonus * 100) }}% extra output)</span>
+                − reagents<span v-if="craftPlan.refund"> × (1 − {{ Math.round(craftPlan.refund * 100) }}% refund)</span>.
+                <span class="ah-days">
+                  <button class="chip" :class="{ active: craftSort === 'profit' }"
+                          @click="setCraftSort('profit')">By profit</button>
+                  <button class="chip" :class="{ active: craftSort === 'margin' }"
+                          @click="setCraftSort('margin')">By margin</button>
+                  <button class="chip" :class="{ active: craftSort === 'demand' }"
+                          @click="setCraftSort('demand')">By demand × profit</button>
+                  <button class="chip" :class="{ active: craftFilter === '' }"
+                          @click="setCraftFilter('')">All</button>
+                  <button class="chip" :class="{ active: craftFilter === 'known' }"
+                          @click="setCraftFilter('known')">✓ Known</button>
+                  <button class="chip" :class="{ active: craftFilter === 'missing' }"
+                          @click="setCraftFilter('missing')">✗ Left to learn</button>
+                </span>
+              </p>
+              <p v-if="!craftPlan.rows.length" class="muted">
+                No recipes match this filter.
+                <span v-if="craftFilter">Your learned recipes may not be synced yet — /reload in game.</span>
+              </p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr>
+                    <th>Recipe</th><th class="num">Skill</th><th class="num">Reagents</th>
+                    <th class="num">Sells for</th><th class="num">Cut</th>
+                    <th class="num">Profit</th><th class="num">Margin</th><th class="num">Sold 24h</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="r in craftPlan.rows" :key="r.spell_id">
+                    <td class="ah-item">
+                      <span v-if="r.learned" class="craft-known" title="You know this recipe">✓</span>
+                      <span v-else class="craft-unknown" title="Not learned yet">✗</span>
+                      <img :src="r.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
+                      <a :href="wowheadSpell(r.spell_id)" data-wowhead="" target="_blank" rel="noopener">{{ r.name }}</a>
+                    </td>
+                    <td class="num nowrap muted">{{ r.learn }}</td>
+                    <td class="num nowrap muted">{{ fmtMoney(r.cost_copper) }}</td>
+                    <td class="num nowrap">{{ fmtMoney(r.sale_copper) }}</td>
+                    <td class="num nowrap muted">−{{ fmtMoney(r.cut_copper) }}</td>
+                    <td class="num nowrap ah-gold">{{ fmtMoney(r.profit_copper) }}</td>
+                    <td class="num nowrap" :class="r.margin < 0 ? 'ah-below' : ''">{{ Math.round(r.margin * 100) }}%</td>
+                    <td class="num">{{ fmtNum(r.sold_24h) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+
+            <details class="gsec">
+              <summary class="guide-h4">Legacy talents in the sums</summary>
+              <p class="ah-note">
+                Your Legacy talent ranks are part of the numbers.
+                <span v-if="!craftTalents || !craftTalents.length">Loading…</span>
+                <span v-else-if="!craftTalents.some(t => t.rank > 0)">
+                  No ranks synced yet — set them in game (Legacy panel) and /reload.
+                </span>
+              </p>
+              <table v-if="craftTalents && craftTalents.length" class="guide-table">
+                <thead>
+                  <tr><th>Talent</th><th class="num">Rank</th><th>Effect</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="t in craftTalents" :key="t.key">
+                    <td>{{ t.name }} <span v-if="t.rank > 0" class="ah-gold">({{ t.rank }}/{{ t.max_rank }})</span></td>
+                    <td class="num nowrap">{{ t.rank }}/{{ t.max_rank }}</td>
+                    <td class="muted">{{ t.note }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
+          <p class="ah-credit">
+            Prices from
+            <a href="https://blackwater.exchange/m/eu/15/124" target="_blank" rel="noopener">Blackwater Exchange</a>
+            · cached on MunkeHub
+            <span v-if="ahStatus && ahStatus.last_poll"> · last refresh {{ fmtAgo(ahStatus.last_poll) }}</span>
+          </p>
+        </div>
+      </section>
+
       <!-- ================= ANNOUNCEMENTS ================= -->
       <section v-show="tab === 'news'">
         <div class="panel">
@@ -1848,6 +1962,15 @@ export default {
       ahBagsError: "",
       // crafting sort: "profit" (upstream default) | "roi" (profit × sold)
       ahCraftSort: "profit",
+      // --- Craft Planner tab ---
+      craftProf: "171",
+      craftProfs: [],
+      craftPlan: null,
+      craftTalents: null,
+      craftError: "",
+      craftSort: "profit", // profit | margin | demand
+      craftFilter: "", // "" | known | missing
+      craftLoaded: false, // first plan request finished (render gate)
       guildError: false,
       announcements: null,
       annError: false,
@@ -2367,6 +2490,55 @@ export default {
       if (this.ahCraftSort === s) return;
       this.ahCraftSort = s;
       this.loadCrafting(this.ahCraftProf);
+    },
+    // --- Craft Planner ---------------------------------------------------
+    async loadCraftPlan(prof) {
+      if (prof) this.craftProf = prof;
+      const name =
+        this.questName || (this.characters[0] && this.characters[0].name) || "";
+      this.craftError = "";
+      this.craftLoaded = false;
+      try {
+        const [plan, talents] = await Promise.all([
+          api.craftPlan(this.craftProf, name, this.craftSort, this.craftFilter),
+          api.craftTalents(name),
+        ]);
+        this.craftPlan = plan;
+        this.craftTalents = (talents && talents.talents) || [];
+        if (!this.craftProfs.length) {
+          this.craftProfs = [
+            { id: 171, name: "Alchemy" },
+            { id: 164, name: "Blacksmithing" },
+            { id: 185, name: "Cooking" },
+            { id: 333, name: "Enchanting" },
+            { id: 202, name: "Engineering" },
+            { id: 129, name: "First Aid" },
+            { id: 356, name: "Fishing" },
+            { id: 182, name: "Herbalism" },
+            { id: 165, name: "Leatherworking" },
+            { id: 186, name: "Mining" },
+            { id: 393, name: "Skinning" },
+            { id: 197, name: "Tailoring" },
+          ];
+        }
+      } catch (e) {
+        this.craftPlan = null;
+        this.craftError = String(e.message || e).includes("503")
+          ? "Auction data is not cached yet — the poller fills it within the hour."
+          : "Could not load the craft plan.";
+      } finally {
+        this.craftLoaded = true;
+      }
+    },
+    setCraftSort(s) {
+      if (this.craftSort === s) return;
+      this.craftSort = s;
+      this.loadCraftPlan();
+    },
+    setCraftFilter(f) {
+      if (this.craftFilter === f) return;
+      this.craftFilter = f;
+      this.loadCraftPlan();
     },
     // Copper → "1g 23s 45c" (gold hidden below 1g, like the game).
     fmtMoney(copper) {
@@ -3020,6 +3192,9 @@ export default {
     },
     wowheadItem(id) {
       return "https://www.wowhead.com/forever/item=" + id;
+    },
+    wowheadSpell(id) {
+      return "https://www.wowhead.com/forever/spell=" + id;
     },
     // craft links: spells (recipes) vs items depending on link kind
     wowheadLink(c) {
@@ -4717,6 +4892,15 @@ details[open] > summary.guide-h4::after {
 .ah-search:focus {
   outline: none;
   border-color: var(--gold);
+}
+
+/* ---------------- craft planner ---------------- */
+.craft-known {
+  color: #7fd18a;
+  font-weight: 700;
+}
+.craft-unknown {
+  color: #e07a7a;
 }
 .ah-select {
   background: #14131a;

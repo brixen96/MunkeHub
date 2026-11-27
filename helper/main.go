@@ -44,7 +44,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.7.5"
+const version = "0.7.6"
 
 // Matches ["syncJSON"]="..." or syncJSON="..." in the SavedVariables file.
 var syncRe = regexp.MustCompile(`\[?"syncJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
@@ -63,6 +63,9 @@ var questRe = regexp.MustCompile(`\[?"questJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
 
 // Matches ["recipesJSON"]="..." (learned recipe spell IDs for the Guides tab).
 var recipesRe = regexp.MustCompile(`\[?"recipesJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["craftJSON"]="..." (profession skill levels + Legacy talent ranks).
+var craftRe = regexp.MustCompile(`\[?"craftJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
 
 const defaultGlob = `C:\Program Files (x86)\World of Warcraft\_forever_\WTF\Account\*\SavedVariables\MunkeHub.lua`
 
@@ -601,6 +604,14 @@ func main() {
 		if recipes, err := extractField(content, recipesRe, "recipesJSON"); err == nil && strings.TrimSpace(recipes) != "" {
 			if err := post(*apiURL, *token, "/api/v1/characters/recipes", recipes); err != nil {
 				logf("recipes error: %v", err)
+				return
+			}
+		}
+
+		// 7. Own profession skill + Legacy talents (Craft Planner) — helper only
+		if craft, err := extractField(content, craftRe, "craftJSON"); err == nil && strings.TrimSpace(craft) != "" {
+			if err := post(*apiURL, *token, "/api/v1/characters/craft", craft); err != nil {
+				logf("craft error: %v", err)
 				return
 			}
 		}

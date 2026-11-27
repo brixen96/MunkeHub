@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.38",
+    date: "2026-11-27",
+    entries: [
+      "New Craft Planner tab: every recipe in a profession priced from the live auction house — reagent cost, sale price, the auction house cut and your profit, with profit/margin/demand sorting and known/left-to-learn filters.",
+      "Legacy talents (Master Chef, Bartering, Meticulous…) are read from the game and folded into the maths: extra output, vendor discounts and material refunds.",
+      "Shows your skill level per profession and ✓/✗ per recipe, so you can see what is worth crafting right now.",
+    ],
+  },
+  {
     version: "0.8.37",
     date: "2026-11-25",
     entries: [

@@ -1,4 +1,4 @@
--- MunkeHub v0.8.36 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.38 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -18,6 +18,8 @@ local defaults = {
     bagsJSON = "",   -- bag contents aggregated by itemID (helper path ONLY)
     questJSON = "",  -- quest log + objectives (helper path ONLY — Quests tab)
     recipesJSON = "", -- learned recipe spell IDs (helper path ONLY — Guides tab)
+    craftJSON = "",  -- profession skill + Legacy talent ranks (helper path ONLY)
+    legacyTreeIDs = {}, -- trait tree ids that matched Legacy talents (cache)
 }
 
 local function Print(msg)
@@ -411,12 +413,162 @@ local function BuildRecipesJSON()
         esc(name), esc(realm), table.concat(parts, ","))
 end
 
+-- Craft Planner payload: profession skill levels + Legacy talent ranks.
+-- The website needs the skill line IDs (not just names) to line the
+-- character up with the recipe facts, and the Legacy ranks to fold the
+-- perks into the profit maths (Master Chef, Bartering, ...).
+--
+-- Legacy ranks are read from the generic trait-tree API the same way
+-- ForeverCraftAssistant does it: sweep tree IDs, match node names against
+-- the known Legacy talent names. Everything is pcall-guarded — when the
+-- client hides the trees we simply send no ranks and the website falls
+-- back to "no talents".
+local LEGACY_TALENTS = {
+    { key = "masterChef", name = "Master Chef", max = 5 },
+    { key = "meticulous", name = "Meticulous", max = 5 },
+    { key = "bartering", name = "Bartering", max = 2 },
+    { key = "optimization", name = "Optimization", max = 5 },
+    { key = "workingOvertime", name = "Working Overtime", max = 5 },
+    { key = "bountifulHarvest", name = "Bountiful Harvest", max = 5 },
+    { key = "luremaster", name = "Luremaster", max = 2 },
+    { key = "masterForager", name = "Master Forager", max = 5 },
+}
+
+local LEGACY_SCAN_MAX_ID = 3000 -- highest trait tree id we bother with
+local LEGACY_SCAN_CHUNK = 250  -- trees per frame — never stall the client
+
+local function SafeCall(fn, ...)
+    if not fn then return nil end
+    local ok, a, b, c = pcall(fn, ...)
+    if ok then return a, b, c end
+    return nil
+end
+
+local function SpellName(id)
+    if not id then return nil end
+    local ok, name = pcall(C_Spell and C_Spell.GetSpellName or GetSpellInfo, id)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+
+-- Scan one trait tree for Legacy talent nodes. Returns key -> rank.
+local function ReadLegacyTree(treeID)
+    if not C_Traits or not C_Traits.GetConfigIDByTreeID then return nil end
+    local configID = SafeCall(C_Traits.GetConfigIDByTreeID, treeID)
+    if not configID then return nil end
+    local nodeIDs = SafeCall(C_Traits.GetTreeNodes, treeID)
+    if type(nodeIDs) ~= "table" then return nil end
+
+    local byName = {}
+    for _, t in ipairs(LEGACY_TALENTS) do byName[string.lower(t.name)] = t.key end
+
+    local found, matches = {}, 0
+    for _, nodeID in ipairs(nodeIDs) do
+        local nodeInfo = SafeCall(C_Traits.GetNodeInfo, configID, nodeID)
+        if nodeInfo then
+            local activeEntryID = nodeInfo.activeEntry and nodeInfo.activeEntry.entryID
+            for _, entryID in ipairs(nodeInfo.entryIDs or {}) do
+                local entryInfo = SafeCall(C_Traits.GetEntryInfo, configID, entryID)
+                local defID = entryInfo and entryInfo.definitionID
+                local def = defID and SafeCall(C_Traits.GetDefinitionInfo, defID)
+                if def then
+                    local name = def.overrideName
+                    if not name or name == "" then name = SpellName(def.spellID) end
+                    local key = name and byName[string.lower(name)]
+                    if key then
+                        local rank = 0
+                        if activeEntryID == nil or activeEntryID == entryID then
+                            rank = tonumber(nodeInfo.activeRank) or tonumber(nodeInfo.currentRank) or 0
+                        end
+                        found[key] = rank
+                        matches = matches + 1
+                    end
+                end
+            end
+        end
+    end
+    if matches > 0 then return found end
+    return nil
+end
+
+-- Profession skill lines with their IDs: "171:225,197:100".
+local function BuildCraftSkills()
+    local parts = {}
+    if GetProfessions and GetProfessionInfo then
+        local p1, p2, _, fishing, cooking, firstAid = GetProfessions()
+        local idxs = {}
+        for _, i in ipairs({ p1, p2, cooking, fishing, firstAid }) do
+            if i then idxs[#idxs + 1] = i end
+        end
+        for _, idx in ipairs(idxs) do
+            local name, _, skill, _, _, _, skillLineID = GetProfessionInfo(idx)
+            if skillLineID and type(name) == "string" and name ~= "" then
+                parts[#parts + 1] = string.format("%d:%d", skillLineID, tonumber(skill) or 0)
+            end
+        end
+    end
+    return table.concat(parts, ",")
+end
+
+local function BuildCraftJSON()
+    local name = UnitName("player") or ""
+    local realm = GetRealmName() or ""
+    local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
+
+    local ranks = {}
+    if C_Traits and C_Traits.GetConfigIDByTreeID then
+        local cached = MunkeHubDB and MunkeHubDB.legacyTreeIDs
+        if type(cached) == "table" and #cached > 0 then
+            for _, treeID in ipairs(cached) do
+                local found = ReadLegacyTree(treeID)
+                if found then
+                    for k, v in pairs(found) do ranks[k] = v end
+                end
+            end
+        else
+            -- first run: sweep in chunks so the client never freezes
+            local nextID, merged = 1, {}
+            local function Step()
+                local lastID = math.min(LEGACY_SCAN_MAX_ID, nextID + LEGACY_SCAN_CHUNK - 1)
+                for treeID = nextID, lastID do
+                    local found = ReadLegacyTree(treeID)
+                    if found then
+                        for k, v in pairs(found) do ranks[k] = v end
+                        merged[#merged + 1] = treeID
+                    end
+                end
+                nextID = lastID + 1
+                if nextID <= LEGACY_SCAN_MAX_ID then
+                    C_Timer.After(0, Step)
+                    return
+                end
+                if MunkeHubDB and #merged > 0 then MunkeHubDB.legacyTreeIDs = merged end
+                MunkeHubDB.craftJSON = BuildCraftJSON()
+            end
+            C_Timer.After(0, Step)
+        end
+    end
+
+    local rankParts = {}
+    for _, t in ipairs(LEGACY_TALENTS) do
+        local r = tonumber(ranks[t.key]) or 0
+        if r > 0 then
+            if r > t.max then r = t.max end
+            rankParts[#rankParts + 1] = string.format('"%s":%d', t.key, r)
+        end
+    end
+
+    return string.format('{"name":"%s","realm":"%s","skills":"%s","legacy":{%s}}',
+        esc(name), esc(realm), BuildCraftSkills(), table.concat(rankParts, ","))
+end
+
 local function SyncStats()
     MunkeHubDB.syncJSON = BuildSyncJSON(true)
     MunkeHubDB.detailJSON = BuildDetailJSON()
     MunkeHubDB.bagsJSON = BuildBagsJSON()
     MunkeHubDB.questJSON = BuildQuestJSON()
     MunkeHubDB.recipesJSON = BuildRecipesJSON()
+    MunkeHubDB.craftJSON = BuildCraftJSON()
     if RequestTimePlayed then RequestTimePlayed() end -- fills played via TIME_PLAYED_MSG
     Print("stats saved — the helper uploads them (or /reload to flush now).")
 end
@@ -512,9 +664,13 @@ core:SetScript("OnEvent", function(self, event, ...)
             MunkeHubDB.bagsJSON = BuildBagsJSON()
             MunkeHubDB.questJSON = BuildQuestJSON()
             MunkeHubDB.recipesJSON = BuildRecipesJSON()
+            MunkeHubDB.craftJSON = BuildCraftJSON()
             -- the recipe cache loads lazily — rebuild once it's warm
             C_Timer.After(15, function()
-                if MunkeHubDB then MunkeHubDB.recipesJSON = BuildRecipesJSON() end
+                if MunkeHubDB then
+                    MunkeHubDB.recipesJSON = BuildRecipesJSON()
+                    MunkeHubDB.craftJSON = BuildCraftJSON()
+                end
             end)
         end
         -- played time is async: ask for it, TIME_PLAYED_MSG fills it in

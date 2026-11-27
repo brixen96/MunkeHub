@@ -25,11 +25,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.37"
+const version = "0.8.38"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.7.4"
+const helperVersion = "0.7.6"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -114,6 +114,12 @@ func main() {
 		// Learned recipes (Guides tab): helper uploads (token), website reads
 		api.POST("/characters/recipes", requireToken(db), func(c *gin.Context) { upsertRecipes(c, db) })
 		api.GET("/recipes", func(c *gin.Context) { recipesHandler(c, db) })
+
+		// Craft Planner: skill levels + Legacy talents (token up), plan read
+		api.POST("/characters/craft", requireToken(db), func(c *gin.Context) { upsertCraft(c, db) })
+		api.GET("/craft/state", func(c *gin.Context) { craftStateHandler(c, db) })
+		api.GET("/craft/plan", func(c *gin.Context) { craftPlanHandler(c, db) })
+		api.GET("/craft/talents", func(c *gin.Context) { craftTalentsHandler(c, db) })
 		api.GET("/quests/overlap", func(c *gin.Context) { questOverlapHandler(c, db) })
 		api.GET("/quests/advice", func(c *gin.Context) { questAdviceHandler(c, db) })
 		// Leveling route facts (scraped from guides.md sources — facts only)
@@ -305,6 +311,13 @@ func migrate(db *sql.DB) error {
 			PRIMARY KEY (name, realm)
 		);
 		CREATE TABLE IF NOT EXISTS learned_recipes (
+			name       TEXT NOT NULL,
+			realm      TEXT NOT NULL DEFAULT '',
+			body       TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+			PRIMARY KEY (name, realm)
+		);
+		CREATE TABLE IF NOT EXISTS craft_state (
 			name       TEXT NOT NULL,
 			realm      TEXT NOT NULL DEFAULT '',
 			body       TEXT NOT NULL,
