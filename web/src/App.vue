@@ -44,6 +44,9 @@
         <button :class="{ active: tab === 'craft' }" @click="tab = 'craft'; loadCraftPlan()">
           Craft Planner
         </button>
+        <button :class="{ active: tab === 'gold' }" @click="tab = 'gold'; loadGold()">
+          Gold
+        </button>
         <button :class="{ active: tab === 'changelog' }" @click="tab = 'changelog'">
           Changelog
         </button>
@@ -1432,6 +1435,189 @@
         </div>
       </section>
 
+      <!-- ================= GOLD ================= -->
+      <section v-show="tab === 'gold'">
+        <div class="panel">
+          <h2 class="panel-title">Gold</h2>
+          <p class="muted">
+            Buy low, sell high — with prices from the in-game scan (minutes old)
+            instead of the hourly snapshot. Scan with <code>/mh scan</code> or the
+            button in the auction house window.
+          </p>
+
+          <div class="gold-scan" v-if="goldScan">
+            <span class="gs-dot" :class="{ live: goldScan.age_seconds >= 0 && goldScan.age_seconds < 900 }"></span>
+            <span v-if="goldScan.items">
+              Last scan: <b>{{ fmtNum(goldScan.items) }}</b> listings ·
+              {{ goldScan.age_seconds >= 0 ? fmtAgo(goldScan.scanned_at) : 'never' }}
+            </span>
+            <span v-else class="muted">No scan yet — run /mh scan in game.</span>
+            <button class="chip" @click="loadGold(true)">Refresh</button>
+          </div>
+
+          <div class="guide-chips gold-chips">
+            <button v-for="s in goldSections" :key="s.id" class="chip"
+                    :class="{ active: goldTab === s.id }"
+                    @click="goldTab = s.id">{{ s.name }}</button>
+          </div>
+
+          <!-- LIVE FLIPS -->
+          <template v-if="goldTab === 'flips'">
+            <details class="gsec" open>
+              <summary class="guide-h4">Live flips — priced from your scan</summary>
+              <p class="ah-note">
+                Buy at the cheapest listing in your scan, sell at the current
+                cheapest ask. Profit is after the {{ Math.round((goldCut || 0.05) * 100) }}% auction cut.
+              </p>
+              <p v-if="goldError" class="error">{{ goldError }}</p>
+              <p v-else-if="!goldFlips.length" class="muted">
+                No profitable flips in the scan right now.
+              </p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr><th>Item</th><th class="num">Buy now</th><th class="num">Sells for</th>
+                  <th class="num">Profit</th><th class="num">Margin</th><th class="num">Sold 24h</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="f in goldFlips" :key="f.item_id">
+                    <td class="ah-item">
+                      <button class="star" :class="{ on: watchSet.has(f.item_id) }"
+                              @click="toggleWatch(f.item_id)">★</button>
+                      <img :src="f.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
+                      <a :href="wowheadItem(f.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ f.name }}</a>
+                    </td>
+                    <td class="num nowrap">{{ fmtMoney(f.buy_copper) }}</td>
+                    <td class="num nowrap muted">{{ fmtMoney(f.sell_copper) }}</td>
+                    <td class="num nowrap ah-gold">{{ fmtMoney(f.profit_each) }}</td>
+                    <td class="num nowrap">{{ Math.round(f.margin * 100) }}%</td>
+                    <td class="num">{{ fmtNum(f.sold_24h) }}</td>
+                    <td><button class="link-btn" title="Add to buy list" @click="goldBuyAdd(f.item_id, 1)">+</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
+          <!-- ALERTS -->
+          <template v-else-if="goldTab === 'alerts'">
+            <details class="gsec" open>
+              <summary class="guide-h4">Price alerts — ping when it drops</summary>
+              <p class="ah-note">
+                Set a target price. The row turns green when the cheapest
+                listing (scan first, then the hourly snapshot) hits it.
+              </p>
+              <div class="gold-add">
+                <input class="ah-search" v-model="goldAlertItem" placeholder="Item name (from the tables)">
+                <input class="ah-search gold-num" v-model="goldAlertTarget" placeholder="Target gold">
+                <button class="chip" @click="goldAlertAdd">Add alert</button>
+              </div>
+              <p v-if="!goldAlerts.length" class="muted">No alerts yet.</p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr><th>Item</th><th class="num">Target</th><th class="num">Now</th><th>Status</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="a in goldAlerts" :key="a.item_id" :class="{ 'gold-hit': a.hit }">
+                    <td class="ah-item">
+                      <img :src="a.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
+                      <a :href="wowheadItem(a.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ a.name }}</a>
+                    </td>
+                    <td class="num nowrap">{{ fmtMoney(a.target * 10000) }}</td>
+                    <td class="num nowrap">{{ a.min_copper ? fmtMoney(a.min_copper) : '—' }}</td>
+                    <td>
+                      <span v-if="a.hit" class="gold-hit-tag">🎯 HIT</span>
+                      <span v-else class="muted">{{ a.source }}</span>
+                    </td>
+                    <td><button class="link-btn" title="Remove" @click="goldAlertRemove(a.item_id)">✕</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
+          <!-- BUY LIST -->
+          <template v-else-if="goldTab === 'buy'">
+            <details class="gsec" open>
+              <summary class="guide-h4">Buy list — {{ goldBuyTotal ? fmtMoney(goldBuyTotal) : 'empty' }}</summary>
+              <p class="ah-note">
+                Queue what to buy. Cost is live (scan first). Tick a line when
+                you bought it.
+              </p>
+              <div class="gold-add">
+                <input class="ah-search" v-model="goldBuyItem" placeholder="Item name">
+                <input class="ah-search gold-num" v-model="goldBuyQty" placeholder="Qty">
+                <button class="chip" @click="goldBuyAdd">Add</button>
+              </div>
+              <p v-if="!goldBuy.length" class="muted">Nothing queued.</p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr><th></th><th>Item</th><th class="num">Qty</th><th class="num">Each</th><th class="num">Cost</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="b in goldBuy" :key="b.id" :class="{ 'gold-done': b.done }">
+                    <td><input type="checkbox" :checked="b.done" @change="goldBuyToggle(b)"></td>
+                    <td class="ah-item">
+                      <img :src="b.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
+                      <a :href="wowheadItem(b.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ b.name }}</a>
+                    </td>
+                    <td class="num">{{ b.qty }}</td>
+                    <td class="num nowrap muted">{{ b.min_copper ? fmtMoney(b.min_copper) : '—' }}</td>
+                    <td class="num nowrap ah-gold">{{ b.cost ? fmtMoney(b.cost) : '—' }}</td>
+                    <td><button class="link-btn" title="Remove" @click="goldBuyRemove(b.id)">✕</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
+          <!-- LEDGER -->
+          <template v-else-if="goldTab === 'ledger'">
+            <details class="gsec" open>
+              <summary class="guide-h4">Ledger — what came in and went out</summary>
+              <p class="ah-note">
+                Log sales, purchases and crafting. Income − expenses = net.
+              </p>
+              <div class="gold-add">
+                <select class="ah-select" v-model="goldLedgerKind">
+                  <option value="sale">Sale (income)</option>
+                  <option value="buy">Buy (expense)</option>
+                  <option value="craft">Craft (expense)</option>
+                  <option value="other">Other</option>
+                </select>
+                <input class="ah-search" v-model="goldLedgerItem" placeholder="Item (optional)">
+                <input class="ah-search gold-num" v-model="goldLedgerCopper" placeholder="Gold">
+                <button class="chip" @click="goldLedgerAdd">Log</button>
+              </div>
+              <div class="gold-totals" v-if="goldLedger.length">
+                <span>Income <b class="ah-gold">{{ fmtMoney(goldLedgerIncome) }}</b></span>
+                <span>Expenses <b>{{ fmtMoney(goldLedgerExpense) }}</b></span>
+                <span>Net <b :class="goldLedgerNet >= 0 ? 'ah-gold' : 'ah-below'">{{ fmtMoney(goldLedgerNet) }}</b></span>
+              </div>
+              <p v-if="!goldLedger.length" class="muted">No entries yet.</p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr><th>When</th><th>Kind</th><th>Item</th><th class="num">Gold</th><th>Note</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="l in goldLedger" :key="l.id">
+                    <td class="muted nowrap">{{ fmtAgo(l.at) }}</td>
+                    <td>{{ l.kind }}</td>
+                    <td>{{ l.item_name || '—' }}</td>
+                    <td class="num nowrap" :class="l.kind === 'sale' || l.kind === 'income' ? 'ah-gold' : ''">{{ fmtMoney(l.copper) }}</td>
+                    <td class="muted">{{ l.note }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
+          <p class="ah-credit">
+            Prices from your in-game scan + Blackwater Exchange ·
+            <span v-if="goldScan && goldScan.items">scan {{ fmtAgo(goldScan.scanned_at) }}</span>
+          </p>
+        </div>
+      </section>
+
       <!-- ================= ANNOUNCEMENTS ================= -->
       <section v-show="tab === 'news'">
         <div class="panel">
@@ -1971,6 +2157,27 @@ export default {
       craftSort: "profit", // profit | margin | demand
       craftFilter: "", // "" | known | missing
       craftLoaded: false, // first plan request finished (render gate)
+      // --- Gold tab ---
+      goldTab: "flips", // flips | alerts | buy | ledger
+      goldScan: null, // {items, scanned_at, age_seconds}
+      goldFlips: [],
+      goldCut: 0.05,
+      goldError: "",
+      goldAlerts: [],
+      goldAlertItem: "",
+      goldAlertTarget: "",
+      goldBuy: [],
+      goldBuyTotal: 0,
+      goldBuyItem: "",
+      goldBuyQty: "1",
+      goldLedger: [],
+      goldLedgerIncome: 0,
+      goldLedgerExpense: 0,
+      goldLedgerNet: 0,
+      goldLedgerKind: "sale",
+      goldLedgerItem: "",
+      goldLedgerCopper: "",
+      goldLoaded: false,
       guildError: false,
       announcements: null,
       annError: false,
@@ -2043,6 +2250,15 @@ export default {
         { id: "money", name: "Money makers" },
         { id: "bags", name: "My bags" },
         { id: "watch", name: `Watchlist${this.ahWatch.length ? " (" + this.ahWatch.length + ")" : ""}` },
+      ];
+    },
+    // Gold tab sections.
+    goldSections() {
+      return [
+        { id: "flips", name: "Live flips" },
+        { id: "alerts", name: `Alerts${this.goldAlerts.filter(a => a.hit).length ? " 🎯" + this.goldAlerts.filter(a => a.hit).length : ""}` },
+        { id: "buy", name: `Buy list${this.goldBuy.length ? " (" + this.goldBuy.filter(b => !b.done).length + ")" : ""}` },
+        { id: "ledger", name: "Ledger" },
       ];
     },
     // Watched items currently listed as deals → nav badge count.
@@ -2539,6 +2755,90 @@ export default {
       if (this.craftFilter === f) return;
       this.craftFilter = f;
       this.loadCraftPlan();
+    },
+    // --- Gold tab --------------------------------------------------------
+    async loadGold(refresh) {
+      this.goldError = "";
+      try {
+        const [scan, flips, alerts, buy, ledger] = await Promise.all([
+          api.ahScanStatus().catch(() => null),
+          api.ahLiveFlips().catch(() => null),
+          api.goldAlerts().catch(() => null),
+          api.goldBuyList().catch(() => null),
+          api.goldLedger().catch(() => null),
+        ]);
+        this.goldScan = scan;
+        if (flips && flips.items) {
+          this.goldFlips = flips.items;
+          this.goldCut = flips.auction_cut || 0.05;
+        } else if (flips && flips.error) {
+          this.goldError = flips.error;
+        }
+        this.goldAlerts = (alerts && alerts.items) || [];
+        this.goldBuy = (buy && buy.items) || [];
+        this.goldBuyTotal = (buy && buy.total) || 0;
+        this.goldLedger = (ledger && ledger.items) || [];
+        this.goldLedgerIncome = (ledger && ledger.income) || 0;
+        this.goldLedgerExpense = (ledger && ledger.expense) || 0;
+        this.goldLedgerNet = (ledger && ledger.net) || 0;
+      } catch (e) {
+        this.goldError = "Could not load the gold data.";
+      } finally {
+        this.goldLoaded = true;
+      }
+    },
+    // Alerts: name → item id via the listings cache (search box is by name).
+    goldResolveItem(name) {
+      const q = name.trim().toLowerCase();
+      if (!q) return 0;
+      const hit = (this.goldFlips || []).find((f) => f.name.toLowerCase() === q);
+      if (hit) return hit.item_id;
+      const wl = (this.ahWatch || []).find((w) => w.name.toLowerCase() === q);
+      return wl ? wl.item_id : 0;
+    },
+    async goldAlertAdd() {
+      const id = this.goldResolveItem(this.goldAlertItem);
+      const target = parseFloat(this.goldAlertTarget);
+      if (!id || !(target > 0)) return;
+      await api.goldAlertAdd(id, target * 10000, "");
+      this.goldAlertItem = "";
+      this.goldAlertTarget = "";
+      await this.loadGold(true);
+    },
+    async goldAlertRemove(id) {
+      await api.goldAlertRemove(id);
+      await this.loadGold(true);
+    },
+    async goldBuyAdd(itemId) {
+      const id = itemId || this.goldResolveItem(this.goldBuyItem);
+      const qty = parseInt(this.goldBuyQty, 10) || 1;
+      if (!id) return;
+      await api.goldBuyAdd(id, qty);
+      this.goldBuyItem = "";
+      this.goldBuyQty = "1";
+      await this.loadGold(true);
+    },
+    async goldBuyToggle(b) {
+      await api.goldBuyUpdate(b.id, { done: !b.done });
+      await this.loadGold(true);
+    },
+    async goldBuyRemove(id) {
+      await api.goldBuyRemove(id);
+      await this.loadGold(true);
+    },
+    async goldLedgerAdd() {
+      const copper = parseFloat(this.goldLedgerCopper);
+      if (!(copper > 0)) return;
+      const name = this.questName || (this.characters[0] && this.characters[0].name) || "";
+      await api.goldLedgerAdd({
+        name,
+        kind: this.goldLedgerKind,
+        item_name: this.goldLedgerItem.trim(),
+        copper: copper * 10000,
+      });
+      this.goldLedgerItem = "";
+      this.goldLedgerCopper = "";
+      await this.loadGold(true);
     },
     // Copper → "1g 23s 45c" (gold hidden below 1g, like the game).
     fmtMoney(copper) {
@@ -4901,6 +5201,49 @@ details[open] > summary.guide-h4::after {
 }
 .craft-unknown {
   color: #e07a7a;
+}
+/* ---------------- gold tab ---------------- */
+.gold-scan {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  background: var(--stone-light);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.5rem 0.8rem;
+  margin-bottom: 0.8rem;
+  font-size: 0.85rem;
+}
+.gs-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e07a7a;
+  flex: none;
+}
+.gs-dot.live { background: #7fd18a; box-shadow: 0 0 6px rgba(127, 209, 138, 0.8); }
+.gold-chips { margin-bottom: 0.8rem; }
+.gold-add {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin: 0.4rem 0 0.8rem;
+}
+.gold-num { width: 110px; flex: none; }
+.gold-hit { background: rgba(127, 209, 138, 0.08); }
+.gold-hit-tag { color: #7fd18a; font-weight: 700; }
+.gold-done td { opacity: 0.5; text-decoration: line-through; }
+.gold-totals {
+  display: flex;
+  gap: 1.4rem;
+  flex-wrap: wrap;
+  background: var(--stone-light);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.5rem 0.9rem;
+  margin-bottom: 0.8rem;
+  font-size: 0.88rem;
 }
 .ah-select {
   background: #14131a;

@@ -1,4 +1,4 @@
--- MunkeHub v0.8.38 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.39 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -20,6 +20,8 @@ local defaults = {
     recipesJSON = "", -- learned recipe spell IDs (helper path ONLY — Guides tab)
     craftJSON = "",  -- profession skill + Legacy talent ranks (helper path ONLY)
     legacyTreeIDs = {}, -- trait tree ids that matched Legacy talents (cache)
+    ahScanJSON = "", -- full auction house scan (helper path ONLY — Gold tab)
+    ahScanAt = 0,    -- last successful scan (time())
 }
 
 local function Print(msg)
@@ -574,6 +576,107 @@ local function SyncStats()
 end
 
 -- ---------------------------------------------------------------------------
+-- Auction house scan (Gold tab)
+--
+-- C_AuctionHouse.ReplicateItems() asks the server for the WHOLE auction house
+-- in one go. The reply arrives as REPLICATE_ITEM_LIST_UPDATE; then
+-- GetNumReplicateItems() + GetReplicateItemInfo(i) walk every listing.
+-- The server throttles a full scan to once per 15 minutes — same as
+-- Auctionator's full scan, so we keep the same cooldown.
+--
+-- Result: ahScanJSON in SavedVariables → helper → API, where it becomes the
+-- live flip list (minutes old, not the hourly blackwater snapshot).
+-- ---------------------------------------------------------------------------
+local AH_SCAN_COOLDOWN = 15 * 60 -- seconds between full scans (server rule)
+local AH_SCAN_BATCH = 500        -- listings per frame — never stall the client
+
+local function BuildAHScanJSON()
+    local api = C_AuctionHouse
+    if not api or not api.ReplicateItems then return "" end
+    local total = api.GetNumReplicateItems and api.GetNumReplicateItems() or 0
+    if total <= 0 then return "" end
+
+    local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
+    local parts = {}
+    local index = 1
+    while index <= total do
+        local last = math.min(index + AH_SCAN_BATCH - 1, total)
+        for i = index, last do
+            local info = { api.GetReplicateItemInfo(i) }
+            -- info[3]=count, info[10]=buyout, info[17]=itemID (Auctionator's
+            -- own FullScan uses the same indices on this client)
+            local count = tonumber(info[3]) or 0
+            local buyout = tonumber(info[10]) or 0
+            local itemID = tonumber(info[17]) or 0
+            if count > 0 and buyout > 0 and itemID > 0 then
+                parts[#parts + 1] = string.format(
+                    '{"i":%d,"p":%d,"c":%d}', itemID, math.floor(buyout / count), count)
+            end
+        end
+        index = last + 1
+    end
+    if #parts == 0 then return "" end
+
+    local name = UnitName("player") or ""
+    local realm = GetRealmName() or ""
+    return string.format('{"name":"%s","realm":"%s","at":%d,"items":[%s]}',
+        esc(name), esc(realm), time(), table.concat(parts, ","))
+end
+
+local function StartAHScan()
+    local api = C_AuctionHouse
+    if not api or not api.ReplicateItems then
+        Print("|cffff4444this client has no auction house API|r")
+        return
+    end
+    local last = tonumber(MunkeHubDB and MunkeHubDB.ahScanAt) or 0
+    local wait = AH_SCAN_COOLDOWN - (time() - last)
+    if wait > 0 then
+        Print(string.format("next scan in |cffffffff%d:%02d|r (server allows one every 15 min)",
+            math.floor(wait / 60), wait % 60))
+        return
+    end
+    if ScanFrame.inProgress then
+        Print("|cffffffffscan already running|r")
+        return
+    end
+    ScanFrame.inProgress = true
+    ScanFrame.failed = false
+    api.ReplicateItems()
+    Print("|cffffffffscanning the auction house…|r this takes a few seconds.")
+end
+
+-- The scan frame: one hidden frame owns the event + the progress bar.
+ScanFrame = CreateFrame("Frame", "MunkeHubScanFrame", UIParent)
+ScanFrame.inProgress = false
+ScanFrame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+ScanFrame:RegisterEvent("AUCTION_HOUSE_CLOSED")
+ScanFrame:SetScript("OnEvent", function(self, event)
+    if event == "REPLICATE_ITEM_LIST_UPDATE" then
+        self:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+        local payload = BuildAHScanJSON()
+        if payload ~= "" then
+            MunkeHubDB.ahScanJSON = payload
+            MunkeHubDB.ahScanAt = time()
+            local n = 0
+            for _ in gmatch(payload, '"i":') do n = n + 1 end
+            Print(string.format("|cffffffffscan done: %s listings|r — /reload or wait for the helper to upload.",
+                n))
+        else
+            Print("|cffff4444scan came back empty|r — try again in a minute.")
+        end
+        self.inProgress = false
+        if ScanWindow.Refresh then ScanWindow.Refresh() end
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        self:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+        if self.inProgress then
+            self.inProgress = false
+            Print("|cffff4444scan cancelled|r (auction house closed).")
+        end
+    end
+end)
+
+-- ---------------------------------------------------------------------------
 -- Guild relay: broadcast our stats, collect everyone else's
 -- ---------------------------------------------------------------------------
 local function BroadcastStats()
@@ -621,8 +724,101 @@ local function ReceiveRelay(prefix, message)
 end
 
 -- ---------------------------------------------------------------------------
+-- Auction house window (Gold tab in game)
+--
+-- A small window that shows the last scan + a Refresh button. It is NOT a
+-- replacement for the default AH UI — it is the MunkeHub scan console:
+--   • Refresh  → full AH scan for the website (15 min server cooldown)
+--   • Status   → listings cached, last scan age, cooldown left
+-- Opened with /mh ah or the minimap-less button in the AH frame.
+-- ---------------------------------------------------------------------------
+ScanWindow = CreateFrame("Frame", "MunkeHubScanWindow", UIParent)
+ScanWindow:SetSize(320, 190)
+ScanWindow:SetPoint("CENTER")
+ScanWindow:SetFrameStrata("DIALOG")
+ScanWindow:Hide()
+ScanWindow:SetMovable(true)
+ScanWindow:EnableMouse(true)
+ScanWindow:RegisterForDrag("LeftButton")
+ScanWindow:SetScript("OnDragStart", ScanWindow.StartMoving)
+ScanWindow:SetScript("OnDragStop", ScanWindow.StopMovingOrSizing)
+
+ScanWindow.bg = ScanWindow:CreateTexture(nil, "BACKGROUND")
+ScanWindow.bg:SetAllPoints(true)
+ScanWindow.bg:SetColorTexture(0.05, 0.05, 0.07, 0.95)
+
+ScanWindow.border = ScanWindow:CreateTexture(nil, "BORDER")
+ScanWindow.border:SetPoint("TOPLEFT", 1, -1)
+ScanWindow.border:SetPoint("BOTTOMRIGHT", -1, 1)
+ScanWindow.border:SetColorTexture(0.78, 0.64, 0.30, 1)
+
+ScanWindow.title = ScanWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+ScanWindow.title:SetPoint("TOP", 0, -12)
+ScanWindow.title:SetText("MunkeHub · Auction House")
+
+ScanWindow.status = ScanWindow:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+ScanWindow.status:SetPoint("TOP", 0, -38)
+ScanWindow.status:SetWidth(290)
+ScanWindow.status:SetJustifyH("CENTER")
+ScanWindow.status:SetText("")
+
+ScanWindow.hint = ScanWindow:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+ScanWindow.hint:SetPoint("TOP", 0, -96)
+ScanWindow.hint:SetWidth(290)
+ScanWindow.hint:SetJustifyH("CENTER")
+ScanWindow.hint:SetText("One full scan every 15 minutes (server rule).\nThe website's Gold tab reads the result.")
+
+ScanWindow.refresh = CreateFrame("Button", nil, ScanWindow, "UIPanelButtonTemplate")
+ScanWindow.refresh:SetSize(150, 28)
+ScanWindow.refresh:SetPoint("BOTTOM", 0, 16)
+ScanWindow.refresh:SetText("Refresh auction house")
+ScanWindow.refresh:SetScript("OnClick", function()
+    StartAHScan()
+    ScanWindow.Refresh()
+end)
+
+ScanWindow.close = CreateFrame("Button", nil, ScanWindow, "UIPanelCloseButton")
+ScanWindow.close:SetPoint("TOPRIGHT", 4, 4)
+
+function ScanWindow.Refresh()
+    local last = tonumber(MunkeHubDB and MunkeHubDB.ahScanAt) or 0
+    local n = 0
+    if MunkeHubDB and MunkeHubDB.ahScanJSON ~= "" then
+        for _ in gmatch(MunkeHubDB.ahScanJSON, '"i":') do n = n + 1 end
+    end
+    local lines = {}
+    if n > 0 then
+        local age = math.max(0, time() - last)
+        lines[#lines + 1] = string.format("|cffffffff%d|r listings cached", n)
+        if age < 60 then
+            lines[#lines + 1] = string.format("last scan: |cffffffff%d sec ago|r", age)
+        else
+            lines[#lines + 1] = string.format("last scan: |cffffffff%d min ago|r", math.floor(age / 60))
+        end
+    else
+        lines[#lines + 1] = "|cffff4444no scan yet|r"
+    end
+    local wait = AH_SCAN_COOLDOWN - (time() - last)
+    if n > 0 and wait > 0 then
+        lines[#lines + 1] = string.format("next scan in |cffffffff%d:%02d|r",
+            math.floor(wait / 60), wait % 60)
+        ScanWindow.refresh:Disable()
+    else
+        lines[#lines + 1] = "|cffffffffready to scan|r"
+        ScanWindow.refresh:Enable()
+    end
+    ScanWindow.status:SetText(table.concat(lines, "\n"))
+end
+
+-- Keep the window's numbers fresh while it is open.
+C_Timer.NewTicker(1, function()
+    if ScanWindow and ScanWindow.IsShown and ScanWindow:IsShown() then ScanWindow.Refresh() end
+end)
+
+-- ---------------------------------------------------------------------------
 -- Core frame: load SavedVariables, then we're ready
 -- ---------------------------------------------------------------------------
+local core = CreateFrame("Frame", "MunkeHubFrame", UIParent)
 local core = CreateFrame("Frame", "MunkeHubFrame", UIParent)
 local tickerStarted = false
 core:RegisterEvent("ADDON_LOADED")
@@ -705,6 +901,8 @@ local function ShowHelp()
     Print("commands:")
     print("  |cffffffff/munkehub status|r            show sync + relay status")
     print("  |cffffffff/munkehub sync|r              save character stats now")
+    print("  |cffffffff/munkehub ah|r                open the auction house scan window")
+    print("  |cffffffff/munkehub scan|r              scan the auction house now")
 end
 
 SLASH_MUNKEHUB1 = "/munkehub"
@@ -715,6 +913,11 @@ SlashCmdList["MUNKEHUB"] = function(msg)
 
     if cmd == "sync" then
         SyncStats()
+    elseif cmd == "ah" then
+        ScanWindow:Show()
+        ScanWindow.Refresh()
+    elseif cmd == "scan" then
+        StartAHScan()
     elseif cmd == "status" then
         local payload = MunkeHubDB and MunkeHubDB.syncJSON or ""
         local relay = MunkeHubDB and MunkeHubDB.relayJSON or ""

@@ -44,7 +44,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.7.6"
+const version = "0.7.7"
 
 // Matches ["syncJSON"]="..." or syncJSON="..." in the SavedVariables file.
 var syncRe = regexp.MustCompile(`\[?"syncJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
@@ -66,6 +66,9 @@ var recipesRe = regexp.MustCompile(`\[?"recipesJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)
 
 // Matches ["craftJSON"]="..." (profession skill levels + Legacy talent ranks).
 var craftRe = regexp.MustCompile(`\[?"craftJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["ahScanJSON"]="..." (full auction house scan for the Gold tab).
+var ahScanRe = regexp.MustCompile(`\[?"ahScanJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
 
 const defaultGlob = `C:\Program Files (x86)\World of Warcraft\_forever_\WTF\Account\*\SavedVariables\MunkeHub.lua`
 
@@ -612,6 +615,14 @@ func main() {
 		if craft, err := extractField(content, craftRe, "craftJSON"); err == nil && strings.TrimSpace(craft) != "" {
 			if err := post(*apiURL, *token, "/api/v1/characters/craft", craft); err != nil {
 				logf("craft error: %v", err)
+				return
+			}
+		}
+
+		// 8. Full auction house scan (Gold tab) — helper only
+		if scan, err := extractField(content, ahScanRe, "ahScanJSON"); err == nil && strings.TrimSpace(scan) != "" {
+			if err := post(*apiURL, *token, "/api/v1/ah/scan", scan); err != nil {
+				logf("ah scan error: %v", err)
 				return
 			}
 		}

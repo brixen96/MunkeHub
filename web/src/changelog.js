@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.39",
+    date: "2026-11-27",
+    entries: [
+      "New Gold tab: live flips priced from your in-game auction scan (minutes old, not the hourly snapshot), price alerts that turn green when they hit, a buy list with live cost, and a gold ledger (income − expenses = net).",
+      "In-game auction house window: /mh ah opens a scan console with a Refresh button — one full scan every 15 minutes (server rule), same as Auctionator.",
+      "Addon 0.8.39 + helper 0.7.7: the scan uploads through the helper and lands on the Gold tab automatically.",
+    ],
+  },
+  {
     version: "0.8.38",
     date: "2026-11-27",
     entries: [

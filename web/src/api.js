@@ -9,7 +9,7 @@ async function get(path) {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.38";
+export const WEB_VERSION = "0.8.39";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -138,4 +138,43 @@ export const api = {
       if (!res.ok) throw new Error(`DELETE failed: ${res.status}`);
       return res.json();
     }),
+  // --- Gold tab ---
+  // In-game full scan status (minutes old, not the hourly snapshot).
+  ahScanStatus: () => get("/ah/scan/status"),
+  // Live flips priced from the in-game scan.
+  ahLiveFlips: () => get("/ah/live-flips"),
+  // Alerts: target price per item + whether it hit now.
+  goldAlerts: () => get("/gold/alerts"),
+  goldAlertAdd: (itemId, target, note = "") =>
+    fetch("/api/v1/gold/alerts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id: itemId, target, note }),
+    }).then((r) => r.json()),
+  goldAlertRemove: (id) =>
+    fetch(`/api/v1/gold/alerts/${id}`, { method: "DELETE" }).then((r) => r.json()),
+  // Buy list: shopping lines with live cost.
+  goldBuyList: () => get("/gold/buylist"),
+  goldBuyAdd: (itemId, qty = 1, budget = 0, note = "") =>
+    fetch("/api/v1/gold/buylist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id: itemId, qty, budget, note }),
+    }).then((r) => r.json()),
+  goldBuyUpdate: (id, data) =>
+    fetch(`/api/v1/gold/buylist/${id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  goldBuyRemove: (id) =>
+    fetch(`/api/v1/gold/buylist/${id}`, { method: "DELETE" }).then((r) => r.json()),
+  // Ledger: income/expenses per character.
+  goldLedger: (name = "") => get(`/gold/ledger${name ? "?name=" + encodeURIComponent(name) : ""}`),
+  goldLedgerAdd: (data) =>
+    fetch("/api/v1/gold/ledger", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
 };

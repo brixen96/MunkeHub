@@ -25,11 +25,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.38"
+const version = "0.8.39"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.7.6"
+const helperVersion = "0.7.7"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -197,6 +197,20 @@ func main() {
 		api.GET("/ah/watchlist", func(c *gin.Context) { ahWatchlistList(c, db) })
 		api.POST("/ah/watchlist", func(c *gin.Context) { ahWatchlistAdd(c, db) })
 		api.DELETE("/ah/watchlist/:id", func(c *gin.Context) { ahWatchlistRemove(c, db) })
+
+		// Gold tab: in-game full scan (token up) + live flips/alerts/buylist/ledger
+		api.POST("/ah/scan", requireToken(db), func(c *gin.Context) { upsertAHScan(c, db) })
+		api.GET("/ah/scan/status", func(c *gin.Context) { ahScanStatus(c, db) })
+		api.GET("/ah/live-flips", func(c *gin.Context) { ahLiveFlips(c, db) })
+		api.GET("/gold/alerts", func(c *gin.Context) { goldAlertsList(c, db) })
+		api.POST("/gold/alerts", func(c *gin.Context) { goldAlertAdd(c, db) })
+		api.DELETE("/gold/alerts/:id", func(c *gin.Context) { goldAlertRemove(c, db) })
+		api.GET("/gold/buylist", func(c *gin.Context) { goldBuyList(c, db) })
+		api.POST("/gold/buylist", func(c *gin.Context) { goldBuyAdd(c, db) })
+		api.POST("/gold/buylist/:id", func(c *gin.Context) { goldBuyUpdate(c, db) })
+		api.DELETE("/gold/buylist/:id", func(c *gin.Context) { goldBuyRemove(c, db) })
+		api.GET("/gold/ledger", func(c *gin.Context) { goldLedger(c, db) })
+		api.POST("/gold/ledger", func(c *gin.Context) { goldLedgerAdd(c, db) })
 	}
 
 	// Auction House poller: refreshes the cache hourly, once shortly after boot.
@@ -323,7 +337,45 @@ func migrate(db *sql.DB) error {
 			body       TEXT NOT NULL,
 			updated_at TEXT NOT NULL DEFAULT (datetime('now')),
 			PRIMARY KEY (name, realm)
-		);`)
+		);
+		CREATE TABLE IF NOT EXISTS ah_scan (
+			name       TEXT NOT NULL,
+			realm      TEXT NOT NULL DEFAULT '',
+			body       TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+			PRIMARY KEY (name, realm)
+		);
+		CREATE TABLE IF NOT EXISTS gold_alerts (
+			item_id    INTEGER PRIMARY KEY,
+			name       TEXT NOT NULL,
+			icon       TEXT NOT NULL DEFAULT '',
+			target     REAL NOT NULL DEFAULT 0,
+			note       TEXT NOT NULL DEFAULT '',
+			added_at   TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE TABLE IF NOT EXISTS gold_buylist (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			item_id    INTEGER NOT NULL DEFAULT 0,
+			name       TEXT NOT NULL,
+			qty        INTEGER NOT NULL DEFAULT 1,
+			budget     REAL NOT NULL DEFAULT 0,
+			note       TEXT NOT NULL DEFAULT '',
+			done       INTEGER NOT NULL DEFAULT 0,
+			added_at   TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE TABLE IF NOT EXISTS gold_ledger (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			name       TEXT NOT NULL,
+			realm      TEXT NOT NULL DEFAULT '',
+			kind       TEXT NOT NULL DEFAULT 'other',
+			item_id    INTEGER NOT NULL DEFAULT 0,
+			item_name  TEXT NOT NULL DEFAULT '',
+			qty        INTEGER NOT NULL DEFAULT 0,
+			copper     REAL NOT NULL DEFAULT 0,
+			note       TEXT NOT NULL DEFAULT '',
+			at         TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE INDEX IF NOT EXISTS idx_ledger_name ON gold_ledger (name, at);`)
 	if err != nil {
 		return err
 	}
