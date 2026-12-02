@@ -23,6 +23,7 @@ const presenceTTL = 3 * time.Minute
 type presenceIn struct {
 	Name   string `json:"name" binding:"required"` // first name — characters row key
 	Online bool   `json:"online"`
+	AHOpen bool   `json:"ah_open"` // in-game auction house window is open
 }
 
 // upsertPresence records a helper heartbeat (token-protected).
@@ -36,10 +37,14 @@ func upsertPresence(c *gin.Context, db *sql.DB) {
 	if in.Online {
 		online = 1
 	}
+	open := 0
+	if in.AHOpen {
+		open = 1
+	}
 	_, err := db.Exec(`
-		INSERT INTO presence (name, online, last_seen) VALUES (?, ?, datetime('now'))
-		ON CONFLICT (name) DO UPDATE SET online = excluded.online, last_seen = datetime('now')`,
-		in.Name, online)
+		INSERT INTO presence (name, online, last_seen, ah_open) VALUES (?, ?, datetime('now'), ?)
+		ON CONFLICT (name) DO UPDATE SET online = excluded.online, last_seen = datetime('now'), ah_open = excluded.ah_open`,
+		in.Name, online, open)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

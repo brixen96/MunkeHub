@@ -2,6 +2,154 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.58",
+    date: "2026-12-02",
+    entries: [
+      "New to roleplay? One click writes your whole character profile: '✨ Write my profile with AI' builds a full draft from your character's real game data (race, class, level, zone, professions) and shows it as a preview — read it, tweak it, then use or discard.",
+      "The profile form now pre-selects your character automatically — nothing to pick by hand.",
+    ],
+  },
+  {
+    version: "0.8.57",
+    date: "2026-12-02",
+    entries: [
+      "The site now knows who you are: with the helper running, your name is picked automatically and the Roleplay forms only offer YOUR characters to write as.",
+      "Character profiles are yours: only the member who wrote a profile can edit or delete it — everyone else can read it, nobody can touch it.",
+      "Relayed guild members no longer accidentally claim ownership of characters — your own sync always wins.",
+    ],
+  },
+  {
+    version: "0.8.56",
+    date: "2026-12-02",
+    entries: [
+      "The guild link is now baked in everywhere: the helper defaults to http://87.62.99.97:4712 on first run (just press Enter), and the setup README and guide show it — one link for the whole guild.",
+      "Helper 0.8.1: first-run server prompt pre-filled with the guild link.",
+    ],
+  },
+  {
+    version: "0.8.55",
+    date: "2026-12-02",
+    entries: [
+      "No more pasting tokens: if the MunkeHub helper is running on your PC, the website picks up your member token from it automatically (served on your own machine only — never over the network).",
+      "Helper 0.8.0: serves the auto-login endpoint and updates itself as usual.",
+      "Admin: a flush command that wipes test characters and sync data for a fresh start (real characters re-sync from the game within minutes).",
+    ],
+  },
+  {
+    version: "0.8.54",
+    date: "2026-12-02",
+    entries: [
+      "Roleplay page got a ✨ AI button on every writing field — summaries, backstories, appearances, personalities, RP rules, journal entries, scene transcripts and lore. One click drafts a suggestion you can edit or discard before posting (DeepSeek V4 Flash).",
+      "The AI sees what you have already written (character, title, current draft) so suggestions fit your entry instead of being generic.",
+    ],
+  },
+  {
+    version: "0.8.53",
+    date: "2026-12-02",
+    entries: [
+      "New Roleplay tab — our RPPVP home in four sections: character profiles (backstory, appearance, personality, RP rules), in-character journals, a scene archive for played-out encounters, and a collaborative lore wiki for places, factions and history.",
+      "Everything is tied to the roster: pick who you're writing as, and posts show both the character and the player. Same trust model as the Guild Board — everyone can read, posting needs your member token.",
+      "Lore works like a wiki: same title = edit the existing entry, with categories (Places, Factions, People, Events, Bestiary).",
+    ],
+  },
+  {
+    version: "0.8.52",
+    date: "2026-12-02",
+    entries: [
+      "Fixed /mh scan hanging forever with no reply: the scan's event listener was consumed by a stray auction house event and never re-armed, so the server's answer went unheard. Scans now re-register every time, show a heartbeat every 20s, and fail loudly after 90s instead of hanging.",
+      "Scans now refuse to start with the auction house closed, and report exactly where they are (waiting for server / reading listings / done) — plus a full pipeline report with /mh status: AH window, scan, sniper, and the /reload reminder.",
+      "Sniper polls now listen for the correct browse-results event and retry items that never come back (items with no auctions used to be silenced forever).",
+      "Helper 0.7.9: -debug flag for verbose logging (every file change, field size, POST timing), plus loud errors where it used to fail silently (sniper id injection, presence).",
+    ],
+  },
+  {
+    version: "0.8.51",
+    date: "2026-12-02",
+    entries: [
+      "Fixed the helper timing out ('context deadline exceeded') — the previous database fix limited the API to one connection, which could deadlock when a handler ran a second query while reading rows. The busy-wait fix stays; the connection limit is relaxed.",
+    ],
+  },
+  {
+    version: "0.8.50",
+    date: "2026-11-28",
+    entries: [
+      "Fixed 'database is locked (SQLITE_BUSY)' errors: the API now waits up to 5s for a busy database instead of failing immediately.",
+    ],
+  },
+  {
+    version: "0.8.49",
+    date: "2026-11-28",
+    entries: [
+      "The Connection indicator now actually detects the in-game auction house window: the addon reports AH open/closed through the helper heartbeat, so the dot turns amber the moment you open the AH and green once live prices arrive.",
+    ],
+  },
+  {
+    version: "0.8.48",
+    date: "2026-11-28",
+    entries: [
+      "Gold tab now shows a Connection indicator: three dots for MunkeHub (API), the Helper, and the in-game AH — so you can see at a glance which link is down.",
+      "If the in-game dot is amber, open the auction house in game to make prices go live.",
+    ],
+  },
+  {
+    version: "0.8.47",
+    date: "2026-11-28",
+    entries: [
+      "Fixed the Gold tab sometimes showing 'Could not load the gold data.' — the Movers time label crashed the whole load once two scans existed. The page now always shows whatever loaded.",
+    ],
+  },
+  {
+    version: "0.8.46",
+    date: "2026-11-28",
+    entries: [
+      "Live flips are now TRULY live: while the auction house is open in game, flips reprice every ~60s from the live browse poll (not just the 15-minute full scan). A green dot marks each live-priced row.",
+      "The Gold tab auto-refreshes every 30s while it is open — perfect for the second monitor while you play the AH.",
+    ],
+  },
+  {
+    version: "0.8.45",
+    date: "2026-11-28",
+    entries: [
+      "New Sniper section on the Gold tab: live prices for your watched items, polled in game every minute while the auction house is open — no 15-minute cooldown.",
+      "Rows turn green the instant an item is at or under your target. Advisory only: you confirm the buy in game, nothing spends gold on its own.",
+      "The 🤖 button asks the AI (free Baidu model) whether a live under-target item is actually worth buying — cached an hour per item.",
+      "Addon 0.8.45 + helper 0.7.8: the addon polls the cheap browse query and the helper uploads the live prices; the wanted list is injected while WoW is closed.",
+    ],
+  },
+  {
+    version: "0.8.44",
+    date: "2026-11-28",
+    entries: [
+      "Gold tab: net worth card (gold + bags value + queued buys) and a scan cooldown countdown so you know when the next scan is allowed.",
+      "New Movers section: the biggest price drops since your previous scan — the real flip signal, not just what is cheap.",
+      "Live flips got filters: only items that actually sold in 24h, plus a minimum profit threshold.",
+      "Ledger now shows real gold/hour, average sale and your best day by net.",
+      "Buy list shows how many you already have in guild bags, and one click logs a purchase to the ledger.",
+      "Craft Planner: the 🛒 button queues every missing reagent on the Gold buy list in one click.",
+    ],
+  },
+  {
+    version: "0.8.42",
+    date: "2026-11-28",
+    entries: [
+      "Global search now also finds trainers and vendors (from every profession guide), not just items and recipes.",
+    ],
+  },
+  {
+    version: "0.8.41",
+    date: "2026-11-28",
+    entries: [
+      "Global search dropdown now shows above the tab bar (was clipped behind it).",
+    ],
+  },
+  {
+    version: "0.8.40",
+    date: "2026-11-28",
+    entries: [
+      "Global search box in the header — type once to find items, recipes, NPCs/vendors, quests and guild characters. Items and recipes link straight to Wowhead.",
+    ],
+  },
+  {
     version: "0.8.39",
     date: "2026-11-27",
     entries: [

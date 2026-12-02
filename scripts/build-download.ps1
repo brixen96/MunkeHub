@@ -44,13 +44,16 @@ MunkeHub setup - Munkeklubben
    Your stats now broadcast to the guild automatically - you do NOT
    need to run any program.
 
-4. OPTIONAL: INSTANT SYNC (one-time setup)
+4. OPTIONAL: INSTANT SYNC + AUTO-LOGIN (one-time setup)
    a. Double-click munkehub-helper.exe. On first run it asks for:
-      - the server address (Emil will give you the link, e.g. http://1.2.3.4:4712)
+      - the server address (just press Enter - it defaults to
+        http://87.62.99.97:4712, the guild's MunkeHub link)
       - your personal token (ask Emil for it)
    b. Then type:  munkehub-helper.exe -install
       This makes it start automatically with Windows, silently in the
       background - you never need to open it again.
+   BONUS: while the helper runs, the MunkeHub website logs you in
+   automatically - no more pasting tokens in the browser.
    The helper updates itself automatically - no new downloads needed.
 
 NOTES

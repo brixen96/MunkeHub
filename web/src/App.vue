@@ -14,6 +14,66 @@
             <span v-else class="muted">…</span>
           </p>
         </div>
+        <div class="global-search">
+          <input
+            v-model="globalQuery"
+            class="gs-input"
+            type="search"
+            placeholder="Search everything…"
+            @focus="globalFocused = true"
+            @blur="globalFocused = false"
+          />
+          <div v-if="globalFocused && globalQuery.trim()" class="gs-drop">
+            <div v-if="!globalCount" class="gs-empty">No matches for “{{ globalQuery }}”.</div>
+            <template v-if="globalResults.characters.length">
+              <div class="gs-group">Characters</div>
+              <button v-for="r in globalResults.characters" :key="'c' + r.id"
+                class="gs-row" @mousedown.prevent="tab = 'roster'; globalQuery = ''">
+                <span class="gs-ico">👤</span>
+                <span class="gs-name">{{ r.name }}</span>
+                <span class="gs-sub">{{ r.sub }}</span>
+              </button>
+            </template>
+            <template v-if="globalResults.items.length">
+              <div class="gs-group">Items</div>
+              <a v-for="r in globalResults.items" :key="'i' + r.id"
+                class="gs-row" :href="wowheadItem(r.id)" data-wowhead=""
+                target="_blank" rel="noopener" @mousedown.prevent>
+                <span class="gs-ico">📦</span>
+                <span class="gs-name">{{ r.name }}</span>
+                <span class="gs-sub">{{ r.sub }}</span>
+              </a>
+            </template>
+            <template v-if="globalResults.recipes.length">
+              <div class="gs-group">Recipes</div>
+              <a v-for="r in globalResults.recipes" :key="'r' + r.id"
+                class="gs-row" :href="'https://www.wowhead.com/forever/spell=' + r.id"
+                data-wowhead="" target="_blank" rel="noopener" @mousedown.prevent>
+                <span class="gs-ico">📜</span>
+                <span class="gs-name">{{ r.name }}</span>
+                <span class="gs-sub">{{ r.prof }}</span>
+              </a>
+            </template>
+            <template v-if="globalResults.npcs.length">
+              <div class="gs-group">NPCs / Vendors</div>
+              <div v-for="(r, i) in globalResults.npcs" :key="'n' + i" class="gs-row">
+                <span class="gs-ico">🧙</span>
+                <span class="gs-name">{{ r.name }}</span>
+                <span class="gs-sub">{{ r.sub }}</span>
+              </div>
+            </template>
+            <template v-if="globalResults.quests.length">
+              <div class="gs-group">Quests</div>
+              <a v-for="r in globalResults.quests" :key="'q' + r.id"
+                class="gs-row" :href="'https://www.wowhead.com/forever/quest=' + r.id"
+                data-wowhead="" target="_blank" rel="noopener" @mousedown.prevent>
+                <span class="gs-ico">❗</span>
+                <span class="gs-name">{{ r.name }}</span>
+                <span class="gs-sub">{{ r.sub }}</span>
+              </a>
+            </template>
+          </div>
+        </div>
         <button
           class="download-btn"
           :class="{ active: tab === 'guide' }"
@@ -38,13 +98,16 @@
         <button :class="{ active: tab === 'board' }" @click="tab = 'board'">
           Guild Board
         </button>
+        <button :class="{ active: tab === 'roleplay' }" @click="tab = 'roleplay'; loadRP()">
+          Roleplay
+        </button>
         <button :class="{ active: tab === 'ah' }" @click="tab = 'ah'">
           Auction House<span v-if="watchDealsCount" class="nav-badge">{{ watchDealsCount }}</span>
         </button>
         <button :class="{ active: tab === 'craft' }" @click="tab = 'craft'; loadCraftPlan()">
           Craft Planner
         </button>
-        <button :class="{ active: tab === 'gold' }" @click="tab = 'gold'; loadGold()">
+        <button :class="{ active: tab === 'gold' }" @click="tab = 'gold'; loadGold(); startGoldLive()">
           Gold
         </button>
         <button :class="{ active: tab === 'changelog' }" @click="tab = 'changelog'">
@@ -1370,6 +1433,7 @@
                           @click="setCraftFilter('missing')">✗ Left to learn</button>
                 </span>
               </p>
+              <p v-if="craftNotice" class="ok">{{ craftNotice }}</p>
               <p v-if="!craftPlan.rows.length" class="muted">
                 No recipes match this filter.
                 <span v-if="craftFilter">Your learned recipes may not be synced yet — /reload in game.</span>
@@ -1379,7 +1443,7 @@
                   <tr>
                     <th>Recipe</th><th class="num">Skill</th><th class="num">Reagents</th>
                     <th class="num">Sells for</th><th class="num">Cut</th>
-                    <th class="num">Profit</th><th class="num">Margin</th><th class="num">Sold 24h</th>
+                    <th class="num">Profit</th><th class="num">Margin</th><th class="num">Sold 24h</th><th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1397,6 +1461,8 @@
                     <td class="num nowrap ah-gold">{{ fmtMoney(r.profit_copper) }}</td>
                     <td class="num nowrap" :class="r.margin < 0 ? 'ah-below' : ''">{{ Math.round(r.margin * 100) }}%</td>
                     <td class="num">{{ fmtNum(r.sold_24h) }}</td>
+                    <td><button class="link-btn" title="Queue reagents on the Gold buy list"
+                                @click="craftToBuy(r)">🛒</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -1445,6 +1511,27 @@
             button in the auction house window.
           </p>
 
+          <!-- connection health: API · helper · in-game AH -->
+          <div class="gold-health" v-if="goldHealth">
+            <span class="gh-title">Connection</span>
+            <span class="gh-item" :class="goldHealth.api ? 'ok' : 'bad'">
+              <span class="gh-dot"></span>MunkeHub
+            </span>
+            <span class="gh-item" :class="goldHealth.helper ? 'ok' : 'bad'">
+              <span class="gh-dot"></span>Helper
+            </span>
+            <span class="gh-item"
+                  :class="goldHealth.ah ? 'ok' : (goldHealth.ah_window_open ? 'warn' : 'bad')"
+                  :title="goldHealth.ah ? 'live in-game poll is fresh'
+                    : goldHealth.ah_window_open ? 'AH open — waiting for the first live poll'
+                    : 'auction house is closed in game'">
+              <span class="gh-dot"></span>In-game AH
+            </span>
+            <span class="gh-hint" v-if="goldHealth.ah">live · {{ fmtAgo(goldHealth.poll_age_seconds ? new Date(Date.now() - goldHealth.poll_age_seconds * 1000).toISOString() : '') }}</span>
+            <span class="gh-hint" v-else-if="goldHealth.ah_window_open">AH open — waiting for live prices…</span>
+            <span class="gh-hint" v-else>open the AH in game for live prices</span>
+          </div>
+
           <div class="gold-scan" v-if="goldScan">
             <span class="gs-dot" :class="{ live: goldScan.age_seconds >= 0 && goldScan.age_seconds < 900 }"></span>
             <span v-if="goldScan.items">
@@ -1452,7 +1539,17 @@
               {{ goldScan.age_seconds >= 0 ? fmtAgo(goldScan.scanned_at) : 'never' }}
             </span>
             <span v-else class="muted">No scan yet — run /mh scan in game.</span>
+            <span v-if="goldScanWait" class="gs-wait">next scan in <b>{{ goldScanWaitText }}</b></span>
             <button class="chip" @click="loadGold(true)">Refresh</button>
+          </div>
+
+          <!-- net worth: gold + bags + queued buys -->
+          <div class="gold-totals" v-if="goldNetWorth">
+            <span>Gold <b class="ah-gold">{{ fmtMoney(goldNetWorth.gold) }}</b></span>
+            <span>Bags <b>{{ fmtMoney(goldNetWorth.bags_value) }}</b>
+              <span class="muted">({{ fmtNum(goldNetWorth.bags_items) }} items)</span></span>
+            <span>Queued <b>{{ fmtMoney(goldNetWorth.buy_cost) }}</b></span>
+            <span>Total <b class="ah-gold">{{ fmtMoney(goldNetWorth.total) }}</b></span>
           </div>
 
           <div class="guide-chips gold-chips">
@@ -1466,12 +1563,22 @@
             <details class="gsec" open>
               <summary class="guide-h4">Live flips — priced from your scan</summary>
               <p class="ah-note">
-                Buy at the cheapest listing in your scan, sell at the current
-                cheapest ask. Profit is after the {{ Math.round((goldCut || 0.05) * 100) }}% auction cut.
+                Buy at the cheapest listing, sell at the current cheapest ask.
+                Profit is after the {{ Math.round((goldCut || 0.05) * 100) }}% auction cut.
+                <span v-if="goldFlipsLive" class="ah-gold">● Live — repricing every ~60s from your in-game poll.</span>
+                <span v-else class="muted">○ Not live yet — open the auction house in game to poll live prices.</span>
               </p>
+              <div class="gold-add">
+                <label class="gs-check">
+                  <input type="checkbox" v-model="goldDemandOnly"> Only items sold in 24h
+                </label>
+                <input class="ah-search gold-num" v-model.number="goldMinProfit"
+                       placeholder="Min profit (gold)">
+                <span class="muted">{{ goldFlipRows.length }} shown</span>
+              </div>
               <p v-if="goldError" class="error">{{ goldError }}</p>
-              <p v-else-if="!goldFlips.length" class="muted">
-                No profitable flips in the scan right now.
+              <p v-else-if="!goldFlipRows.length" class="muted">
+                No profitable flips match right now.
               </p>
               <table v-else class="guide-table">
                 <thead>
@@ -1479,12 +1586,13 @@
                   <th class="num">Profit</th><th class="num">Margin</th><th class="num">Sold 24h</th><th></th></tr>
                 </thead>
                 <tbody>
-                  <tr v-for="f in goldFlips" :key="f.item_id">
+                  <tr v-for="f in goldFlipRows" :key="f.item_id">
                     <td class="ah-item">
                       <button class="star" :class="{ on: watchSet.has(f.item_id) }"
                               @click="toggleWatch(f.item_id)">★</button>
                       <img :src="f.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
                       <a :href="wowheadItem(f.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ f.name }}</a>
+                      <span v-if="f.source === 'live'" class="gs-live-dot" title="live from in-game poll"></span>
                     </td>
                     <td class="num nowrap">{{ fmtMoney(f.buy_copper) }}</td>
                     <td class="num nowrap muted">{{ fmtMoney(f.sell_copper) }}</td>
@@ -1492,6 +1600,40 @@
                     <td class="num nowrap">{{ Math.round(f.margin * 100) }}%</td>
                     <td class="num">{{ fmtNum(f.sold_24h) }}</td>
                     <td><button class="link-btn" title="Add to buy list" @click="goldBuyAdd(f.item_id, 1)">+</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
+          <!-- MOVERS -->
+          <template v-else-if="goldTab === 'movers'">
+            <details class="gsec" open>
+              <summary class="guide-h4">Movers — biggest drops since the last scan</summary>
+              <p class="ah-note">
+                Items whose cheapest ask fell most between your last two scans.
+                This is the real flip signal — a big drop on a high-volume item
+                is money. <span v-if="goldMoverInfo">{{ goldMoverInfo }}</span>
+              </p>
+              <p v-if="!goldMovers.length" class="muted">
+                Nothing dropped yet — you need two scans at least 15 minutes apart.
+              </p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr><th>Item</th><th class="num">Was</th><th class="num">Now</th>
+                  <th class="num">Drop</th><th class="num">Sold 24h</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="m in goldMovers" :key="m.item_id">
+                    <td class="ah-item">
+                      <img :src="m.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
+                      <a :href="wowheadItem(m.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ m.name }}</a>
+                    </td>
+                    <td class="num nowrap muted">{{ fmtMoney(m.was_copper) }}</td>
+                    <td class="num nowrap">{{ fmtMoney(m.now_copper) }}</td>
+                    <td class="num nowrap ah-below">−{{ m.drop_pct.toFixed(1) }}%</td>
+                    <td class="num">{{ fmtNum(m.sold_24h) }}</td>
+                    <td><button class="link-btn" title="Add to buy list" @click="goldBuyAdd(m.item_id, 1)">+</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -1535,6 +1677,63 @@
             </details>
           </template>
 
+          <!-- SNIPER -->
+          <template v-else-if="goldTab === 'snipe'">
+            <details class="gsec" open>
+              <summary class="guide-h4">Sniper — watched items under target, right now</summary>
+              <p class="ah-note">
+                Live prices for your watched items, polled in game every minute
+                while the auction house is open (no 15-minute cooldown — this is
+                the cheap browse query). <b>Advisory only:</b> nothing buys on
+                its own. When a row goes green, buy it in game yourself.
+              </p>
+              <p class="ah-note" v-if="!goldSnipeLive">
+                <span class="ah-warn">⚠️ No live feed yet.</span>
+                Keep the auction house open in game with the addon loaded —
+                prices appear here within a minute or two.
+              </p>
+              <div class="gold-add">
+                <button class="chip" @click="loadGold(true)">Refresh</button>
+                <span class="muted">{{ goldSnipe.length }} watched · {{ goldSnipeHits }} under target</span>
+              </div>
+              <p v-if="!goldSnipe.length" class="muted">
+                Nothing watched yet — add a price alert or star an item first.
+              </p>
+              <table v-else class="guide-table">
+                <thead>
+                  <tr><th>Item</th><th class="num">Target</th><th class="num">Now</th>
+                  <th class="num">Sold 24h</th><th>AI verdict</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="s in goldSnipe" :key="s.item_id" :class="{ 'gold-hit': s.hit }">
+                    <td class="ah-item">
+                      <img :src="s.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
+                      <a :href="wowheadItem(s.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ s.name }}</a>
+                      <span v-if="s.live" class="gs-live-dot" title="live from in-game poll"></span>
+                    </td>
+                    <td class="num nowrap">{{ fmtMoney(s.target * 10000) }}</td>
+                    <td class="num nowrap" :class="s.hit ? 'ah-gold' : ''">{{ s.min_copper ? fmtMoney(s.min_copper) : '—' }}
+                      <span v-if="!s.live" class="muted" :title="'stale · ' + s.source">·</span>
+                    </td>
+                    <td class="num">{{ fmtNum(s.sold_24h) }}</td>
+                    <td class="nowrap">
+                      <span v-if="s.hit" class="gold-hit-tag">🎯 HIT</span>
+                      <template v-if="goldAppraise[s.item_id]">
+                        <span :class="goldAppraise[s.item_id].verdict === 'buy' ? 'ah-gold' : 'muted'">
+                          {{ goldAppraise[s.item_id].verdict === 'buy' ? '🟢 buy' : '⚪ pass' }}
+                        </span>
+                        <span class="muted" v-if="goldAppraise[s.item_id].reason"> · {{ goldAppraise[s.item_id].reason }}</span>
+                      </template>
+                      <button v-else class="link-btn" title="Ask the AI if this is worth buying"
+                              @click="goldAppraiseItem(s.item_id)">🤖</button>
+                    </td>
+                    <td><button class="link-btn" title="Add to buy list" @click="goldBuyAdd(s.item_id, 1)">+</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+
           <!-- BUY LIST -->
           <template v-else-if="goldTab === 'buy'">
             <details class="gsec" open>
@@ -1548,10 +1747,15 @@
                 <input class="ah-search gold-num" v-model="goldBuyQty" placeholder="Qty">
                 <button class="chip" @click="goldBuyAdd">Add</button>
               </div>
+              <!-- guild supply: do we already have the reagents in guild bags? -->
+              <p class="ah-note" v-if="goldBuy.length && guideBags">
+                Guild bags hold <b>{{ fmtNum(Object.values(guideBags).reduce((n, b) => n + (b.n || 0), 0)) }}</b> tracked
+                items — lines marked ✓ are already covered.
+              </p>
               <p v-if="!goldBuy.length" class="muted">Nothing queued.</p>
               <table v-else class="guide-table">
                 <thead>
-                  <tr><th></th><th>Item</th><th class="num">Qty</th><th class="num">Each</th><th class="num">Cost</th><th></th></tr>
+                  <tr><th></th><th>Item</th><th class="num">Have</th><th class="num">Qty</th><th class="num">Each</th><th class="num">Cost</th><th></th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="b in goldBuy" :key="b.id" :class="{ 'gold-done': b.done }">
@@ -1560,10 +1764,17 @@
                       <img :src="b.icon" alt="" loading="lazy" @error="$event.target.style.display='none'">
                       <a :href="wowheadItem(b.item_id)" data-wowhead="" target="_blank" rel="noopener">{{ b.name }}</a>
                     </td>
+                    <td class="num" :class="bagHave(b.item_id) >= b.qty ? 'shop-have-cell' : 'muted'">
+                      {{ bagHave(b.item_id) || '—' }}
+                    </td>
                     <td class="num">{{ b.qty }}</td>
                     <td class="num nowrap muted">{{ b.min_copper ? fmtMoney(b.min_copper) : '—' }}</td>
                     <td class="num nowrap ah-gold">{{ b.cost ? fmtMoney(b.cost) : '—' }}</td>
-                    <td><button class="link-btn" title="Remove" @click="goldBuyRemove(b.id)">✕</button></td>
+                    <td>
+                      <button class="link-btn" title="Log purchase to ledger"
+                              @click="goldBuyLog(b)">💰</button>
+                      <button class="link-btn" title="Remove" @click="goldBuyRemove(b.id)">✕</button>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -1592,6 +1803,13 @@
                 <span>Income <b class="ah-gold">{{ fmtMoney(goldLedgerIncome) }}</b></span>
                 <span>Expenses <b>{{ fmtMoney(goldLedgerExpense) }}</b></span>
                 <span>Net <b :class="goldLedgerNet >= 0 ? 'ah-gold' : 'ah-below'">{{ fmtMoney(goldLedgerNet) }}</b></span>
+              </div>
+              <div class="gold-totals" v-if="goldLedgerStats && goldLedger.length">
+                <span>Gold/hour <b class="ah-gold">{{ fmtMoney(goldLedgerStats.per_hour) }}</b>
+                  <span class="muted">over {{ goldLedgerStats.hours.toFixed(1) }}h</span></span>
+                <span>Avg sale <b>{{ fmtMoney(goldLedgerStats.avg_sale) }}</b></span>
+                <span>Best day <b class="ah-gold">{{ goldLedgerStats.best_day || '—' }}</b>
+                  <span v-if="goldLedgerStats.best_day">({{ fmtMoney(goldLedgerStats.best_day_net) }})</span></span>
               </div>
               <p v-if="!goldLedger.length" class="muted">No entries yet.</p>
               <table v-else class="guide-table">
@@ -1798,6 +2016,271 @@
         </div>
       </section>
 
+      <!-- ================= ROLEPLAY ================= -->
+      <section v-show="tab === 'roleplay'">
+        <div class="panel">
+          <h2 class="panel-title">Roleplay <span class="hint">— Munkeklubben in character · RPPVP</span></h2>
+
+          <div class="board-top">
+            <div class="guide-chips">
+              <button class="chip" :class="{ active: rpTab === 'profiles' }" @click="rpTab = 'profiles'">
+                Characters<span v-if="rp && rp.profiles.length"> ({{ rp.profiles.length }})</span>
+              </button>
+              <button class="chip" :class="{ active: rpTab === 'journals' }" @click="rpTab = 'journals'">
+                Journals<span v-if="rp && rp.journals.length"> ({{ rp.journals.length }})</span>
+              </button>
+              <button class="chip" :class="{ active: rpTab === 'scenes' }" @click="rpTab = 'scenes'">
+                Scenes<span v-if="rp && rp.scenes.length"> ({{ rp.scenes.length }})</span>
+              </button>
+              <button class="chip" :class="{ active: rpTab === 'lore' }" @click="rpTab = 'lore'">
+                Lore<span v-if="rp && rp.lore.length"> ({{ rp.lore.length }})</span>
+              </button>
+            </div>
+            <select v-model="rsvpName" class="ah-select" title="Your name — posts are attributed to this player">
+              <option value="">Your name…</option>
+              <option v-for="c in characters" :key="c.id" :value="c.name">{{ fullName(c) }}</option>
+            </select>
+          </div>
+
+          <p v-if="!postToken" class="muted small">
+            ✎ Posting needs your member token — set it once on the Announcements tab.
+            (Running the MunkeHub helper? It fills this in automatically.)
+          </p>
+          <p v-else-if="tokenSource === 'helper'" class="muted small">
+            🔑 Token loaded automatically from your MunkeHub helper.
+          </p>
+          <p v-if="rpSuggestErr" class="error">{{ rpSuggestErr }}</p>
+          <p v-if="rpError" class="error">{{ rpError }}</p>
+          <p v-else-if="!rp" class="muted">Loading the chronicle…</p>
+
+          <!-- character profiles -->
+          <template v-else-if="rpTab === 'profiles'">
+            <details class="post-box">
+              <summary>{{ profileExists ? 'Edit character profile' : 'Write a character profile' }}</summary>
+              <form @submit.prevent="saveProfile" class="board-form rp-form">
+                <select v-model="rpProfile.character" required>
+                  <option value="" disabled>Character…</option>
+                  <option v-for="c in profileChars" :key="c.name + c.realm" :value="c.name">{{ fullName(c) }}</option>
+                </select>
+                <p v-if="rpMe && rpMe.characters && rpMe.characters.length" class="muted small">
+                  Profiles are limited to your own characters — you own what you write.
+                </p>
+
+                <!-- AI full-profile draft: game data -> ready-made profile preview -->
+                <div class="rp-draft-row">
+                  <button type="button" class="ai-btn big" :disabled="rpDrafting || !rpProfile.character"
+                          :title="rpProfile.character ? 'Let the AI write a full profile from this character\u2019s game data' : 'Pick your character first'"
+                          @click="draftProfile">
+                    {{ rpDrafting ? '✍ Writing your profile…' : '✨ Write my profile with AI' }}
+                  </button>
+                  <span v-if="!rpProfile.character" class="muted small">pick your character first</span>
+                </div>
+
+                <!-- draft preview: read it, then use or discard -->
+                <div v-if="rpDraft" class="rp-preview">
+                  <div class="rp-preview-head">
+                    <b>AI draft for {{ rpDraft.character || rpProfile.character }}</b>
+                    <span class="muted small">read it, tweak anything, then use or discard</span>
+                  </div>
+                  <div class="rp-preview-field"><label>Summary</label><p>{{ rpDraft.summary }}</p></div>
+                  <div class="rp-preview-field"><label>Backstory</label><p class="rp-text">{{ rpDraft.backstory }}</p></div>
+                  <div class="rp-preview-field"><label>Appearance</label><p class="rp-text">{{ rpDraft.appearance }}</p></div>
+                  <div class="rp-preview-field"><label>Personality</label><p class="rp-text">{{ rpDraft.personality }}</p></div>
+                  <div class="rp-preview-field"><label>RP rules</label><p class="rp-text">{{ rpDraft.rp_rules }}</p></div>
+                  <div class="rp-preview-actions">
+                    <button type="button" @click="useDraft">✓ Use this draft</button>
+                    <button type="button" class="rp-cancel" @click="rpDraft = null">Discard</button>
+                  </div>
+                </div>
+                <div class="rp-field">
+                  <input v-model="rpProfile.summary" type="text" placeholder="One-line summary (e.g. Exiled priestess of the Light, now sells herbs in Orgrimmar)" maxlength="160" />
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.summary"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('summary', 'rpProfile', 'summary')">{{ rpSuggesting.summary ? '…' : '✨ AI' }}</button>
+                </div>
+                <div class="rp-field">
+                  <textarea v-model="rpProfile.backstory" placeholder="Backstory — where they come from, what brought them to Azeroth's war…" rows="5"></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.backstory"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('backstory', 'rpProfile', 'backstory')">{{ rpSuggesting.backstory ? '…' : '✨ AI' }}</button>
+                </div>
+                <div class="rp-field">
+                  <textarea v-model="rpProfile.appearance" placeholder="Appearance — how they look, scars, gear style, tells…" rows="3"></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.appearance"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('appearance', 'rpProfile', 'appearance')">{{ rpSuggesting.appearance ? '…' : '✨ AI' }}</button>
+                </div>
+                <div class="rp-field">
+                  <textarea v-model="rpProfile.personality" placeholder="Personality — temper, habits, how they treat strangers…" rows="3"></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.personality"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('personality', 'rpProfile', 'personality')">{{ rpSuggesting.personality ? '…' : '✨ AI' }}</button>
+                </div>
+                <div class="rp-field">
+                  <textarea v-model="rpProfile.rp_rules" placeholder="RP rules — tone, limits, how others should approach this character (OOC notes welcome here)" rows="3"></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.rp_rules"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('rp_rules', 'rpProfile', 'rp_rules')">{{ rpSuggesting.rp_rules ? '…' : '✨ AI' }}</button>
+                </div>
+                <button type="submit">Save profile</button>
+                <button type="button" class="rp-cancel" @click="resetProfile">Clear</button>
+              </form>
+            </details>
+
+            <p v-if="!rp.profiles.length" class="muted">No profiles yet — write the first one.</p>
+            <div v-for="p in rp.profiles" :key="p.character" class="rp-card">
+              <div class="rp-head">
+                <b>{{ p.character }}</b>
+                <span v-if="p.author && p.author !== p.character" class="bc-note">played by {{ p.author }}</span>
+                <span class="bc-when">updated {{ fmtAgo(p.updated_at) }}</span>
+                <span class="rp-tools" v-if="canEditProfile(p)">
+                  <button class="star" title="Edit profile" @click="editProfile(p)">✎</button>
+                  <button class="star" title="Remove profile" @click="removeRP('profiles', p.character)">✕</button>
+                </span>
+              </div>
+              <p v-if="p.summary" class="rp-summary">{{ p.summary }}</p>
+              <details v-if="p.backstory" class="rp-fields">
+                <summary>Backstory</summary>
+                <p class="rp-text">{{ p.backstory }}</p>
+              </details>
+              <details v-if="p.appearance" class="rp-fields">
+                <summary>Appearance</summary>
+                <p class="rp-text">{{ p.appearance }}</p>
+              </details>
+              <details v-if="p.personality" class="rp-fields">
+                <summary>Personality</summary>
+                <p class="rp-text">{{ p.personality }}</p>
+              </details>
+              <details v-if="p.rp_rules" class="rp-fields">
+                <summary>RP rules / how to play with them</summary>
+                <p class="rp-text">{{ p.rp_rules }}</p>
+              </details>
+            </div>
+          </template>
+
+          <!-- journals -->
+          <template v-else-if="rpTab === 'journals'">
+            <details class="post-box">
+              <summary>Write a journal entry</summary>
+              <form @submit.prevent="addJournal" class="board-form rp-form">
+                <select v-model="rpJournal.character" required>
+                  <option value="" disabled>Writing as…</option>
+                  <option v-for="c in profileChars" :key="c.name + c.realm" :value="c.name">{{ fullName(c) }}</option>
+                </select>
+                <div class="rp-field">
+                  <input v-model="rpJournal.title" type="text" placeholder="Title (e.g. Nightfall on the Zeppelin)" required maxlength="120" />
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.journal_title"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('journal_title', 'rpJournal', 'title')">{{ rpSuggesting.journal_title ? '…' : '✨ AI' }}</button>
+                </div>
+                <div class="rp-field">
+                  <textarea v-model="rpJournal.body" placeholder="In character…" rows="7" required></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.journal_body"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('journal_body', 'rpJournal', 'body')">{{ rpSuggesting.journal_body ? '…' : '✨ AI' }}</button>
+                </div>
+                <button type="submit">Post entry</button>
+              </form>
+            </details>
+
+            <p v-if="!rp.journals.length" class="muted">The journals are blank — first entry wins.</p>
+            <div v-for="j in rp.journals" :key="j.id" class="rp-card">
+              <div class="rp-head">
+                <b>{{ j.title }}</b>
+                <span class="bc-when">{{ j.character }}<template v-if="j.author && j.author !== j.character"> · {{ j.author }}</template> · {{ fmtAgo(j.created_at) }}</span>
+                <span class="rp-tools">
+                  <button class="star" title="Remove entry" @click="removeRP('journals', j.id)">✕</button>
+                </span>
+              </div>
+              <p class="rp-text">{{ j.body }}</p>
+            </div>
+          </template>
+
+          <!-- scenes -->
+          <template v-else-if="rpTab === 'scenes'">
+            <details class="post-box">
+              <summary>Log a scene (a played-out encounter)</summary>
+              <form @submit.prevent="addScene" class="board-form rp-form">
+                <div class="rp-field">
+                  <input v-model="rpScene.title" type="text" placeholder="Scene title (e.g. The bargain at the Broken Keel)" required maxlength="120" />
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.scene_title"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('scene_title', 'rpScene', 'title')">{{ rpSuggesting.scene_title ? '…' : '✨ AI' }}</button>
+                </div>
+                <input v-model="rpScene.participants" type="text" placeholder="Participants (names, comma-separated)" maxlength="200" />
+                <input v-model="rpScene.when_text" type="text" placeholder="When (e.g. Friday night, before the siege)" maxlength="80" />
+                <input v-model="rpScene.location" type="text" placeholder="Where (e.g. Orgrimmar, the Valley of Spirits)" maxlength="120" />
+                <div class="rp-field">
+                  <textarea v-model="rpScene.body" placeholder="The scene itself — dialogue, action, how it ended…" rows="8" required></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.scene_body"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('scene_body', 'rpScene', 'body')">{{ rpSuggesting.scene_body ? '…' : '✨ AI' }}</button>
+                </div>
+                <button type="submit">Log scene</button>
+              </form>
+            </details>
+
+            <p v-if="!rp.scenes.length" class="muted">No scenes logged yet — transcribe the first one.</p>
+            <div v-for="s in rp.scenes" :key="s.id" class="rp-card">
+              <div class="rp-head">
+                <b>{{ s.title }}</b>
+                <span class="bc-when">{{ fmtAgo(s.created_at) }}</span>
+                <span class="rp-tools">
+                  <button class="star" title="Remove scene" @click="removeRP('scenes', s.id)">✕</button>
+                </span>
+              </div>
+              <p class="bc-note">
+                <template v-if="s.participants">👥 {{ s.participants }}</template>
+                <template v-if="s.when_text"> · 🗓 {{ s.when_text }}</template>
+                <template v-if="s.location"> · 📍 {{ s.location }}</template>
+                <template v-if="s.author"> · ✎ {{ s.author }}</template>
+              </p>
+              <p class="rp-text">{{ s.body }}</p>
+            </div>
+          </template>
+
+          <!-- lore wiki -->
+          <template v-else>
+            <details class="post-box">
+              <summary>{{ rpLoreEditing ? 'Edit lore entry' : 'Add a lore entry' }}</summary>
+              <form @submit.prevent="saveLore" class="board-form rp-form">
+                <div class="rp-field">
+                  <input v-model="rpLore.title" type="text" placeholder="Title (same title = edit existing entry)" required maxlength="120" />
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.lore_title"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('lore_title', 'rpLore', 'title')">{{ rpSuggesting.lore_title ? '…' : '✨ AI' }}</button>
+                </div>
+                <select v-model="rpLore.category">
+                  <option v-for="cat in rpLoreCats" :key="cat" :value="cat">{{ cat }}</option>
+                </select>
+                <div class="rp-field">
+                  <textarea v-model="rpLore.body" placeholder="The lore — place, faction, person, event…" rows="7" required></textarea>
+                  <button type="button" class="ai-btn" :disabled="rpSuggesting.lore_body"
+                          title="Ask the AI for a suggestion (DeepSeek)"
+                          @click="suggestRP('lore_body', 'rpLore', 'body')">{{ rpSuggesting.lore_body ? '…' : '✨ AI' }}</button>
+                </div>
+                <button type="submit">Save entry</button>
+                <button v-if="rpLoreEditing" type="button" class="rp-cancel" @click="resetLore">Cancel edit</button>
+              </form>
+            </details>
+
+            <p v-if="!rp.lore.length" class="muted">The chronicles are empty — write our first lore entry.</p>
+            <div v-for="l in rp.lore" :key="l.id" class="rp-card">
+              <div class="rp-head">
+                <span class="rp-cat">{{ l.category }}</span>
+                <b>{{ l.title }}</b>
+                <span class="bc-when">{{ l.author }} · {{ fmtAgo(l.updated_at) }}</span>
+                <span class="rp-tools">
+                  <button class="star" title="Edit entry" @click="editLore(l)">✎</button>
+                  <button class="star" title="Remove entry" @click="removeRP('lore', l.id)">✕</button>
+                </span>
+              </div>
+              <p class="rp-text">{{ l.body }}</p>
+            </div>
+          </template>
+        </div>
+      </section>
+
       <!-- ================= SETUP GUIDE ================= -->
       <section v-show="tab === 'guide'">
         <div class="panel">
@@ -1874,7 +2357,9 @@
             <div class="helper-steps">
               <ol>
                 <li>Ask Emil for your personal token.</li>
-                <li>Double-click <code>munkehub-helper.exe</code> from the zip.</li>
+                <li>Double-click <code>munkehub-helper.exe</code> from the zip.
+                  Server address: just press Enter (it defaults to
+                  <code>http://87.62.99.97:4712</code>).</li>
                 <li>Paste your token when asked — it's remembered from then on.</li>
                 <li>Type <code>munkehub-helper.exe -install</code> once — it then
                   starts with Windows, silently in the background.</li>
@@ -1882,6 +2367,10 @@
               <p class="muted small">
                 Your stats then appear on the website within ~10 seconds of
                 logging in or typing <code>/reload</code> in game.
+              </p>
+              <p class="muted small">
+                Bonus: while the helper runs, this website logs you in
+                automatically — no more pasting tokens in the browser.
               </p>
               <p class="muted small">
                 The helper updates itself automatically — you never need to
@@ -1965,7 +2454,7 @@
 </template>
 
 <script>
-import { api, WEB_VERSION } from "./api";
+import { api, WEB_VERSION, probeHelperToken } from "./api";
 import { CHANGELOG } from "./changelog";
 import { GUIDES } from "./guides";
 import { RECIPES } from "./recipes";
@@ -2095,8 +2584,26 @@ export default {
       newOrder: { item_name: "", qty: 1, wanted_by: "", note: "" },
       newEvent: { title: "", when_text: "", note: "" },
       rsvpName: localStorage.getItem("munkehub_rsvp_name") || "",
+      // --- Roleplay tab ---
+      rp: null, // {profiles, journals, scenes, lore}
+      rpMe: null, // {token_id, characters, profiles} — who I am (member token)
+      rpTab: "profiles", // profiles | journals | scenes | lore
+      rpError: "",
+      rpProfile: { character: "", summary: "", backstory: "", appearance: "", personality: "", rp_rules: "" },
+      rpJournal: { character: "", title: "", body: "" },
+      rpScene: { title: "", participants: "", when_text: "", location: "", body: "" },
+      rpLore: { title: "", category: "Places", body: "" },
+      rpLoreEditing: false,
+      rpLoreCats: ["Places", "Factions", "People", "Events", "Bestiary", "General"],
+      rpSuggesting: {}, // field -> true while the AI call is in flight
+      rpSuggestErr: "", // last AI suggestion failure
+      rpDrafting: false, // full-profile AI draft in flight
+      rpDraft: null, // {summary, backstory, appearance, personality, rp_rules} preview
       // item detail popup (7-day chart + price facts)
       itemPopup: null, // {id, name, price, points}
+      // global header search (items, recipes, NPCs, quests, characters)
+      globalQuery: "",
+      globalFocused: false,
       // Quest Helper tab
       questName: "", // selected character (first roster char by default)
       quests: null, // {name, level, quests: [...], updated_at}
@@ -2157,12 +2664,21 @@ export default {
       craftSort: "profit", // profit | margin | demand
       craftFilter: "", // "" | known | missing
       craftLoaded: false, // first plan request finished (render gate)
+      craftNotice: "", // "N reagents queued" after a craft → buy list
       // --- Gold tab ---
-      goldTab: "flips", // flips | alerts | buy | ledger
+      goldTab: "flips", // flips | movers | snipe | alerts | buy | ledger
       goldScan: null, // {items, scanned_at, age_seconds}
       goldFlips: [],
       goldCut: 0.05,
+      goldFlipsLive: false, // flips repricing from the live in-game poll
       goldError: "",
+      goldMovers: [],
+      goldMoverInfo: "", // "from → to" when two scans exist
+      goldNetWorth: null, // {gold, bags_value, buy_cost, total}
+      goldLedgerStats: null, // {per_hour, best_day, avg_sale, hours}
+      // flip filters (demand + minimum profit)
+      goldMinProfit: 0, // gold, 0 = off
+      goldDemandOnly: false, // hide sold_24h == 0
       goldAlerts: [],
       goldAlertItem: "",
       goldAlertTarget: "",
@@ -2177,6 +2693,11 @@ export default {
       goldLedgerKind: "sale",
       goldLedgerItem: "",
       goldLedgerCopper: "",
+      goldSnipe: [], // watched items under target, live first
+      goldSnipeLive: false, // is the in-game poll fresh?
+      goldAppraise: {}, // item_id -> {verdict, reason}
+      goldLiveTimer: null, // auto-refresh while the Gold tab is open
+      goldHealth: null, // {api, helper, ah}
       goldLoaded: false,
       guildError: false,
       announcements: null,
@@ -2186,12 +2707,26 @@ export default {
       newTitle: "",
       newBody: "",
       postToken: localStorage.getItem("munkehub_token") || "",
+      tokenSource: localStorage.getItem("munkehub_token") ? "saved" : "", // "" | "saved" | "helper"
       posting: false,
       postError: "",
       postOk: false,
     };
   },
   async created() {
+    // Auto-login: if the MunkeHub helper is running on this PC, take the
+    // token from it (loopback only) — members never paste a token again.
+    // A manually saved token wins (it was chosen on purpose).
+    if (!this.postToken) {
+      const helperToken = await probeHelperToken();
+      if (helperToken) {
+        this.postToken = helperToken;
+        this.tokenSource = "helper";
+        localStorage.setItem("munkehub_token", helperToken);
+      }
+    }
+    // Identify me from the token: my characters + my RP profiles.
+    if (this.postToken) this.loadRPMe();
     try {
       this.guild = await api.guild();
     } catch {
@@ -2233,8 +2768,139 @@ export default {
   },
   beforeUnmount() {
     if (this.presenceTimer) clearInterval(this.presenceTimer);
+    this.stopGoldLive();
   },
   computed: {
+    // Does the selected character already have a profile? (form title)
+    profileExists() {
+      if (!this.rp || !this.rpProfile.character) return false;
+      return (this.rp.profiles || []).some((p) => p.character === this.rpProfile.character);
+    },
+    // Profile form options: only MY characters once /rp/me resolves
+    // (falls back to the full roster before that — server enforces anyway).
+    profileChars() {
+      if (this.rpMe && this.rpMe.characters && this.rpMe.characters.length) {
+        return this.rpMe.characters;
+      }
+      return this.characters || [];
+    },
+    // Global header search — one box, every data source we have client-side.
+    // Returns grouped results: {items, recipes, npcs, quests, characters}.
+    globalResults() {
+      const q = this.globalQuery.trim().toLowerCase();
+      const empty = { items: [], recipes: [], npcs: [], quests: [], characters: [] };
+      if (!q) return empty;
+      const out = { items: [], recipes: [], npcs: [], quests: [], characters: [] };
+
+      // Characters (roster) — name, race, class, spec, zone.
+      (this.characters || []).forEach((c) => {
+        const hay = [c.name, c.last_name, c.race, c.class, c.spec, c.zone]
+          .join(" ").toLowerCase();
+        if (hay.includes(q)) {
+          out.characters.push({
+            id: c.id, name: this.fullName(c),
+            sub: `Lvl ${c.level || "?"} ${c.race || ""} ${c.class || ""}`.trim(),
+          });
+        }
+      });
+
+      // Recipes + items + NPCs/vendors (from recipes.js + guides).
+      const seenItem = new Set();
+      const seenNpc = new Set();
+      Object.entries(RECIPES).forEach(([prof, set]) => {
+        (set.r || []).forEach((r) => {
+          // recipe name match
+          if (r.n && r.n.toLowerCase().includes(q)) {
+            out.recipes.push({
+              id: r.id, name: r.n, prof,
+              sub: (r.src || []).join(", ") || "recipe",
+            });
+          }
+          // crafted item name match
+          if (r.mk && r.n && !seenItem.has(r.mk) && r.n.toLowerCase().includes(q)) {
+            seenItem.add(r.mk);
+            out.items.push({ id: r.mk, name: r.n, sub: prof });
+          }
+          // reagent item matches (item name lookup)
+          (r.rg || []).forEach(([id]) => {
+            const nm = this.itemName(id);
+            if (nm && nm.toLowerCase().includes(q) && !seenItem.has(id)) {
+              seenItem.add(id);
+              out.items.push({ id, name: nm, sub: `reagent · ${prof}` });
+            }
+          });
+          // NPC / vendor / zone strings
+          (r.where || []).forEach((w) => {
+            if (w.toLowerCase().includes(q) && !seenNpc.has(w)) {
+              seenNpc.add(w);
+              out.npcs.push({ name: w, sub: prof });
+            }
+          });
+        });
+      });
+
+      // Shopping-list items from guides (catches materials not in recipes).
+      this.guides.forEach((g) => {
+        (g.shopping || []).forEach((blk) => {
+          (blk.items || []).forEach((it) => {
+            if (it.name && it.name.toLowerCase().includes(q) && !seenItem.has(it.id)) {
+              seenItem.add(it.id);
+              out.items.push({ id: it.id, name: it.name, sub: g.name });
+            }
+          });
+        });
+
+        // Trainers & vendors — both guide shapes.
+        const addNpc = (name, sub) => {
+          name = (name || "").trim();
+          if (name && name.toLowerCase().includes(q) && !seenNpc.has(name)) {
+            seenNpc.add(name);
+            out.npcs.push({ name, sub });
+          }
+        };
+        const tr = g.trainers;
+        if (tr && tr.sections) {
+          // new shape: sections with lines / rows / notes
+          tr.sections.forEach((sec) => {
+            (sec.lines || []).forEach((l) => addNpc(l, g.name));
+            (sec.rows || []).forEach((r) =>
+              (r || []).forEach((cell) => addNpc(cell, g.name)));
+            (sec.notes || []).forEach((n) => addNpc(n, g.name));
+          });
+        } else if (tr) {
+          // old shape (cooking): alliance/horde basic+expert, artisan
+          ["alliance", "horde"].forEach((fac) => {
+            ["basic", "expert"].forEach((tier) => {
+              ((tr[fac] && tr[fac][tier]) || []).forEach((t) =>
+                addNpc(t.name, `${g.name} · ${fac} ${tier}`));
+            });
+          });
+          (tr.artisan || []).forEach((t) => addNpc(t.name, `${g.name} · artisan`));
+        }
+      });
+
+      // Quests (only for the selected character, if loaded).
+      (this.quests && this.quests.quests ? this.quests.quests : []).forEach((qq) => {
+        const hay = [qq.title, qq.tag].join(" ").toLowerCase();
+        if (hay.includes(q)) {
+          out.quests.push({ id: qq.id, name: qq.title, sub: `Lvl ${qq.level || "?"}` });
+        }
+      });
+
+      // cap each group so the dropdown stays small
+      const cap = (arr, n) => arr.slice(0, n);
+      out.items = cap(out.items, 8);
+      out.recipes = cap(out.recipes, 6);
+      out.npcs = cap(out.npcs, 8);
+      out.quests = cap(out.quests, 5);
+      out.characters = cap(out.characters, 5);
+      return out;
+    },
+    globalCount() {
+      const r = this.globalResults;
+      return r.items.length + r.recipes.length + r.npcs.length +
+        r.quests.length + r.characters.length;
+    },
     // Guides tab: only the profession picked in the chip selector shows.
     visibleGuides() {
       return this.guides.filter((g) => g.id === this.guideSel);
@@ -2256,10 +2922,38 @@ export default {
     goldSections() {
       return [
         { id: "flips", name: "Live flips" },
+        { id: "movers", name: `Movers${this.goldMovers.length ? " 📉" + this.goldMovers.length : ""}` },
+        { id: "snipe", name: `Sniper${this.goldSnipeHits ? " 🎯" + this.goldSnipeHits : ""}` },
         { id: "alerts", name: `Alerts${this.goldAlerts.filter(a => a.hit).length ? " 🎯" + this.goldAlerts.filter(a => a.hit).length : ""}` },
         { id: "buy", name: `Buy list${this.goldBuy.length ? " (" + this.goldBuy.filter(b => !b.done).length + ")" : ""}` },
         { id: "ledger", name: "Ledger" },
       ];
+    },
+    // Flips after the demand + minimum-profit filters.
+    goldFlipRows() {
+      let rows = this.goldFlips || [];
+      if (this.goldDemandOnly) rows = rows.filter((f) => (f.sold_24h || 0) > 0);
+      if (this.goldMinProfit > 0) {
+        rows = rows.filter((f) => (f.profit_each || 0) >= this.goldMinProfit * 10000);
+      }
+      return rows;
+    },
+    // Sniper: how many watched items are at/under target right now.
+    goldSnipeHits() {
+      return (this.goldSnipe || []).filter((s) => s.hit).length;
+    },
+    // Seconds until the server lets us scan again (15 min from the scan).
+    goldScanWait() {
+      if (!this.goldScan || !this.goldScan.scanned_at) return 0;
+      const t = new Date(this.goldScan.scanned_at).getTime();
+      if (!t) return 0;
+      const wait = 900 - Math.round((Date.now() - t) / 1000);
+      return wait > 0 ? wait : 0;
+    },
+    goldScanWaitText() {
+      const w = this.goldScanWait;
+      if (!w) return "";
+      return `${Math.floor(w / 60)}:${String(w % 60).padStart(2, "0")}`;
     },
     // Watched items currently listed as deals → nav badge count.
     watchDealsCount() {
@@ -2757,23 +3451,54 @@ export default {
       this.loadCraftPlan();
     },
     // --- Gold tab --------------------------------------------------------
+    // Live mode: while the Gold tab is open, re-pull every 30s so flips /
+    // movers / sniper stay fresh on the second monitor. The addon pushes
+    // new scan + sniper prices every ~60s; this polls a bit faster so the
+    // page never looks stale.
+    startGoldLive() {
+      this.stopGoldLive();
+      this.goldLiveTimer = setInterval(() => {
+        if (this.tab === "gold") this.loadGold(true);
+      }, 30000);
+    },
+    stopGoldLive() {
+      if (this.goldLiveTimer) {
+        clearInterval(this.goldLiveTimer);
+        this.goldLiveTimer = null;
+      }
+    },
     async loadGold(refresh) {
       this.goldError = "";
       try {
-        const [scan, flips, alerts, buy, ledger] = await Promise.all([
+        const [scan, flips, alerts, buy, ledger, movers, worth, lstats, snipe, health] = await Promise.all([
           api.ahScanStatus().catch(() => null),
           api.ahLiveFlips().catch(() => null),
           api.goldAlerts().catch(() => null),
           api.goldBuyList().catch(() => null),
           api.goldLedger().catch(() => null),
+          api.ahScanMovers().catch(() => null),
+          api.goldNetWorth().catch(() => null),
+          api.goldLedgerStats().catch(() => null),
+          api.goldSniper().catch(() => null),
+          api.goldHealth().catch(() => null),
         ]);
         this.goldScan = scan;
+        this.goldHealth = health;
         if (flips && flips.items) {
           this.goldFlips = flips.items;
           this.goldCut = flips.auction_cut || 0.05;
+          this.goldFlipsLive = !!flips.live;
         } else if (flips && flips.error) {
           this.goldError = flips.error;
         }
+        this.goldMovers = (movers && movers.items) || [];
+        if (movers && movers.from && movers.to) {
+          this.goldMoverInfo = `${this.fmtAgo(movers.from)} → ${this.fmtAgo(movers.to)}`;
+        } else if (movers && movers.reason) {
+          this.goldMoverInfo = movers.reason;
+        }
+        this.goldNetWorth = worth || null;
+        this.goldLedgerStats = lstats || null;
         this.goldAlerts = (alerts && alerts.items) || [];
         this.goldBuy = (buy && buy.items) || [];
         this.goldBuyTotal = (buy && buy.total) || 0;
@@ -2781,10 +3506,27 @@ export default {
         this.goldLedgerIncome = (ledger && ledger.income) || 0;
         this.goldLedgerExpense = (ledger && ledger.expense) || 0;
         this.goldLedgerNet = (ledger && ledger.net) || 0;
+        this.goldSnipe = (snipe && snipe.items) || [];
+        this.goldSnipeLive = !!(snipe && snipe.live);
       } catch (e) {
-        this.goldError = "Could not load the gold data.";
+        // Never blank the whole page for one bad field — keep whatever loaded.
+        console.error("loadGold failed:", e);
+        if (!this.goldLoaded) this.goldError = "Could not load the gold data.";
       } finally {
         this.goldLoaded = true;
+      }
+    },
+    // Sniper: ask the AI (free Baidu model) if a live under-target item is
+    // worth buying. Cached server-side for an hour, so this is cheap.
+    async goldAppraiseItem(itemId) {
+      try {
+        const a = await api.goldSniperAppraise(itemId);
+        this.goldAppraise = { ...this.goldAppraise, [itemId]: a };
+      } catch (e) {
+        this.goldAppraise = {
+          ...this.goldAppraise,
+          [itemId]: { verdict: "pass", reason: "AI unavailable" },
+        };
       }
     },
     // Alerts: name → item id via the listings cache (search box is by name).
@@ -2824,6 +3566,43 @@ export default {
     },
     async goldBuyRemove(id) {
       await api.goldBuyRemove(id);
+      await this.loadGold(true);
+    },
+    // How many of this item the guild bags already hold (merged bag scans).
+    bagHave(itemId) {
+      if (!this.guideBags) return 0;
+      const b = this.guideBags[itemId];
+      return b ? (b.n || 0) : 0;
+    },
+    // Craft Planner → Gold buy list: queue every reagent for one craft.
+    async craftToBuy(r) {
+      const have = this.bagHave;
+      let added = 0;
+      for (const rg of (r.reagents || [])) {
+        const need = (rg.quantity || 1) - have(rg.id);
+        if (need <= 0) continue;
+        await api.goldBuyAdd(rg.id, need);
+        added++;
+      }
+      this.goldTab = "buy";
+      await this.loadGold(true);
+      this.craftNotice = added
+        ? `${added} reagent${added > 1 ? "s" : ""} queued on the buy list.`
+        : "Guild bags already cover every reagent.";
+    },
+    // "I bought it" — log the line to the ledger and tick it off.
+    async goldBuyLog(b) {
+      const name = this.questName || (this.characters[0] && this.characters[0].name) || "";
+      await api.goldLedgerAdd({
+        name,
+        kind: "buy",
+        item_id: b.item_id,
+        item_name: b.name,
+        qty: b.qty,
+        copper: b.cost || 0,
+        note: "buy list",
+      });
+      await api.goldBuyUpdate(b.id, { done: true });
       await this.loadGold(true);
     },
     async goldLedgerAdd() {
@@ -3266,6 +4045,222 @@ export default {
       if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
       this.copiedRoster = true;
       setTimeout(() => (this.copiedRoster = false), 1600);
+    },
+    // --- Roleplay ----------------------------------------------------------
+    async loadRP() {
+      try {
+        this.rp = await api.rp();
+        this.rpError = "";
+      } catch {
+        this.rpError = "Could not load the roleplay data.";
+      }
+      this.loadRPMe();
+    },
+    // "Who am I": my characters + my profiles. Also auto-picks my name for
+    // posts/RSVPs so the site already knows which character I am.
+    async loadRPMe() {
+      if (!this.postToken) {
+        this.rpMe = null;
+        return;
+      }
+      try {
+        const me = await api.rpMe(this.postToken);
+        if (me && !me.error) {
+          this.rpMe = me;
+          if (!this.rsvpName && me.characters && me.characters.length) {
+            this.rsvpName = me.characters[0].name;
+            localStorage.setItem("munkehub_rsvp_name", this.rsvpName);
+          }
+          // Pre-select my character in the profile form (and journal picker
+          // follows rsvpName) so nothing needs picking by hand.
+          if (!this.rpProfile.character && me.characters && me.characters.length) {
+            this.rpProfile.character = me.characters[0].name;
+          }
+        } else {
+          this.rpMe = null;
+        }
+      } catch {
+        this.rpMe = null;
+      }
+    },
+    // Edit/delete buttons only on my own (or unclaimed) profiles.
+    canEditProfile(p) {
+      if (!this.rpMe) return false;
+      return p.token_id === 0 || p.token_id === this.rpMe.token_id;
+    },
+    // AI writes a COMPLETE profile from the character's game data — shown as
+    // a preview the member can read, tweak and accept (they are new to RP).
+    async draftProfile() {
+      if (!this.rpProfile.character || this.rpDrafting) return;
+      if (!this.postToken) {
+        this.rpSuggestErr = "AI drafts need your member token — set it once on the Announcements tab.";
+        return;
+      }
+      this.rpDrafting = true;
+      this.rpSuggestErr = "";
+      this.rpDraft = null;
+      try {
+        const r = await api.rpProfileDraft(this.rpProfile.character, this.postToken);
+        if (r && r.draft) {
+          this.rpDraft = { ...r.draft, character: this.rpProfile.character };
+        } else {
+          this.rpSuggestErr = (r && r.error) || "AI draft failed — try again.";
+        }
+      } catch {
+        this.rpSuggestErr = "AI draft failed — check your connection and token.";
+      } finally {
+        this.rpDrafting = false;
+      }
+    },
+    // Accept the preview: fill the form fields (still editable before saving).
+    useDraft() {
+      if (!this.rpDraft) return;
+      this.rpProfile = {
+        character: this.rpDraft.character || this.rpProfile.character,
+        summary: this.rpDraft.summary || "",
+        backstory: this.rpDraft.backstory || "",
+        appearance: this.rpDraft.appearance || "",
+        personality: this.rpDraft.personality || "",
+        rp_rules: this.rpDraft.rp_rules || "",
+      };
+      this.rpDraft = null;
+    },
+    resetProfile() {
+      // Keep my character pre-selected — only the text fields clear.
+      const mine = (this.rpMe && this.rpMe.characters && this.rpMe.characters[0])
+        ? this.rpMe.characters[0].name : "";
+      this.rpProfile = { character: mine, summary: "", backstory: "", appearance: "", personality: "", rp_rules: "" };
+      this.rpDraft = null;
+    },
+    editProfile(p) {
+      this.rpDraft = null; // a preview for another character must not linger
+      this.rpProfile = {
+        character: p.character,
+        summary: p.summary || "",
+        backstory: p.backstory || "",
+        appearance: p.appearance || "",
+        personality: p.personality || "",
+        rp_rules: p.rp_rules || "",
+      };
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    async saveProfile() {
+      if (!this.rpProfile.character) return;
+      const ok = await api
+        .rpProfileSave({ ...this.rpProfile, author: this.rsvpName || "" }, this.postToken)
+        .then((r) => r && !r.error && r.ok)
+        .catch(() => false);
+      if (ok) {
+        this.resetProfile();
+        await this.loadRP();
+      } else {
+        this.rpError = "Saving failed — check your member token.";
+      }
+    },
+    async addJournal() {
+      if (!this.rpJournal.title.trim() || !this.rpJournal.body.trim()) return;
+      const ok = await api
+        .rpJournalAdd({ ...this.rpJournal, author: this.rsvpName || "" }, this.postToken)
+        .then((r) => r && !r.error && r.ok)
+        .catch(() => false);
+      if (ok) {
+        this.rpJournal = { character: "", title: "", body: "" };
+        await this.loadRP();
+      } else {
+        this.rpError = "Posting failed — check your member token.";
+      }
+    },
+    async addScene() {
+      if (!this.rpScene.title.trim() || !this.rpScene.body.trim()) return;
+      const ok = await api
+        .rpSceneAdd({ ...this.rpScene, author: this.rsvpName || "" }, this.postToken)
+        .then((r) => r && !r.error && r.ok)
+        .catch(() => false);
+      if (ok) {
+        this.rpScene = { title: "", participants: "", when_text: "", location: "", body: "" };
+        await this.loadRP();
+      } else {
+        this.rpError = "Logging failed — check your member token.";
+      }
+    },
+    editLore(l) {
+      this.rpLore = { title: l.title, category: l.category || "General", body: l.body || "" };
+      this.rpLoreEditing = true;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    resetLore() {
+      this.rpLore = { title: "", category: "Places", body: "" };
+      this.rpLoreEditing = false;
+    },
+    async saveLore() {
+      if (!this.rpLore.title.trim() || !this.rpLore.body.trim()) return;
+      const ok = await api
+        .rpLoreSave({ ...this.rpLore, author: this.rsvpName || "" }, this.postToken)
+        .then((r) => r && !r.error && r.ok)
+        .catch(() => false);
+      if (ok) {
+        this.resetLore();
+        await this.loadRP();
+      } else {
+        this.rpError = "Saving failed — check your member token.";
+      }
+    },
+    async removeRP(kind, id) {
+      try {
+        await api.rpDelete(kind, id, this.postToken);
+        if (kind === "profiles" && this.rpProfile.character === id) this.resetProfile();
+        if (kind === "lore" && this.rpLoreEditing && this.rpLore.title === id) this.resetLore();
+        await this.loadRP();
+      } catch {
+        this.rpError = "Remove failed — check your member token.";
+      }
+    },
+    // --- AI field suggestions (DeepSeek V4 Flash) --------------------------
+    // One uncached call per press. The suggestion REPLACES the field's
+    // current text — the writer can edit or discard it before posting.
+    async suggestRP(field, form, key) {
+      if (!this.postToken) {
+        this.rpSuggestErr = "AI suggestions need your member token — set it once on the Announcements tab.";
+        return;
+      }
+      if (this.rpSuggesting[field]) return;
+      this.rpSuggesting[field] = true;
+      this.rpSuggestErr = "";
+      try {
+        const r = await api.rpSuggest(
+          { field, context: this.rpContextFor(form), text: this[form][key] || "" },
+          this.postToken
+        );
+        if (r && r.suggestion) {
+          this[form][key] = r.suggestion;
+        } else {
+          this.rpSuggestErr = (r && r.error) || "AI suggestion failed — try again.";
+        }
+      } catch {
+        this.rpSuggestErr = "AI suggestion failed — check your connection and token.";
+      } finally {
+        this.rpSuggesting[field] = false;
+      }
+    },
+    // What the model should know about the entry it is writing into.
+    rpContextFor(form) {
+      const lines = [];
+      if (form === "rpProfile") {
+        if (this.rpProfile.character) lines.push(`Character: ${this.rpProfile.character}`);
+        if (this.rpProfile.summary) lines.push(`Summary so far: ${this.rpProfile.summary}`);
+      } else if (form === "rpJournal") {
+        if (this.rpJournal.character) lines.push(`Writing as: ${this.rpJournal.character}`);
+        if (this.rpJournal.title) lines.push(`Title: ${this.rpJournal.title}`);
+      } else if (form === "rpScene") {
+        if (this.rpScene.title) lines.push(`Scene title: ${this.rpScene.title}`);
+        if (this.rpScene.participants) lines.push(`Participants: ${this.rpScene.participants}`);
+        if (this.rpScene.location) lines.push(`Where: ${this.rpScene.location}`);
+        if (this.rpScene.when_text) lines.push(`When: ${this.rpScene.when_text}`);
+      } else if (form === "rpLore") {
+        if (this.rpLore.title) lines.push(`Entry title: ${this.rpLore.title}`);
+        if (this.rpLore.category) lines.push(`Category: ${this.rpLore.category}`);
+      }
+      return lines.join("\n");
     },
     // --- Guild Board -------------------------------------------------------
     async loadBoard() {
@@ -3812,7 +4807,9 @@ body {
   border-radius: 10px;
   background: linear-gradient(180deg, #2b2933 0%, #1a1920 100%);
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.5);
-  overflow: hidden;
+  overflow: visible;
+  position: relative;
+  z-index: 20;
 }
 .banner-inner {
   display: flex;
@@ -3850,6 +4847,75 @@ body {
   font-size: 1.1rem;
   padding: 0.8rem 1.8rem;
 }
+
+/* ---------------- global header search ---------------- */
+.global-search {
+  margin-left: auto;
+  position: relative;
+  flex: 0 1 320px;
+  min-width: 180px;
+}
+.gs-input {
+  width: 100%;
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  color: var(--ink);
+  padding: 0.5rem 1rem;
+  font: inherit;
+  font-size: 0.88rem;
+}
+.gs-input:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+.gs-drop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: 60vh;
+  overflow-y: auto;
+  background: var(--stone);
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  padding: 0.3rem 0;
+}
+.gs-empty {
+  padding: 0.7rem 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.gs-group {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--gold);
+  padding: 0.45rem 0.9rem 0.2rem;
+  border-top: 1px solid rgba(58, 56, 64, 0.5);
+}
+.gs-group:first-child { border-top: 0; }
+.gs-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  background: none;
+  border: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.3rem 0.9rem;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+}
+.gs-row:hover { background: rgba(200, 164, 77, 0.12); }
+.gs-ico { flex: none; }
+.gs-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-sub { flex: none; color: var(--muted); font-size: 0.72rem; }
 
 /* ---------------- setup guide ---------------- */
 /* text-heavy tabs stay readable on wide screens */
@@ -5223,6 +6289,51 @@ details[open] > summary.guide-h4::after {
   flex: none;
 }
 .gs-dot.live { background: #7fd18a; box-shadow: 0 0 6px rgba(127, 209, 138, 0.8); }
+.gs-wait {
+  color: var(--gold-bright);
+  background: rgba(200, 164, 77, 0.12);
+  border: 1px solid rgba(200, 164, 77, 0.4);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.78rem;
+}
+.gs-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.gs-check input { accent-color: var(--gold); cursor: pointer; }
+.gold-health {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  background: var(--stone-light);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.4rem 0.8rem;
+  margin-bottom: 0.8rem;
+  font-size: 0.82rem;
+}
+.gh-title { color: var(--muted); font-weight: 600; }
+.gh-item { display: inline-flex; align-items: center; gap: 0.3rem; }
+.gh-dot { width: 9px; height: 9px; border-radius: 50%; background: #e07a7a; flex: none; }
+.gh-item.ok .gh-dot { background: #7fd18a; box-shadow: 0 0 6px rgba(127,209,138,0.8); }
+.gh-item.warn .gh-dot { background: var(--gold-bright); }
+.gh-hint { color: var(--muted); font-size: 0.75rem; margin-left: auto; }
+.gs-live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7fd18a;
+  box-shadow: 0 0 6px rgba(127, 209, 138, 0.9);
+  margin-left: 0.3rem;
+}
 .gold-chips { margin-bottom: 0.8rem; }
 .gold-add {
   display: flex;
@@ -6114,6 +7225,188 @@ details[open] > summary.guide-h4::after {
 .post-box button:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* ---------------- Roleplay ---------------- */
+.rp-form {
+  flex-direction: column;
+  align-items: stretch;
+}
+.rp-form input,
+.rp-form select,
+.rp-form textarea {
+  width: 100%;
+  flex: none;
+  min-width: 0;
+}
+.rp-form select {
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.7rem;
+}
+.rp-form textarea {
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.45rem 0.7rem;
+  resize: vertical;
+}
+.rp-form textarea:focus,
+.rp-form select:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+.rp-cancel {
+  background: #14131a !important;
+  border: 1px solid var(--edge) !important;
+  color: var(--muted) !important;
+}
+.rp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.rp-form .ai-btn {
+  align-self: flex-end;
+  background: transparent;
+  border: 1px dashed var(--gold);
+  border-radius: 6px;
+  color: var(--gold-bright);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0.15rem 0.65rem;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.rp-form .ai-btn:hover {
+  background: rgba(200, 164, 77, 0.14);
+  filter: none;
+}
+.rp-form .ai-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.rp-draft-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+.rp-form .ai-btn.big {
+  align-self: flex-start;
+  font-size: 0.85rem;
+  padding: 0.45rem 1.1rem;
+  border-style: solid;
+}
+/* AI draft preview — parchment-style card before anything is saved */
+.rp-preview {
+  background: #191712;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+}
+.rp-preview-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+.rp-preview-head b {
+  color: var(--gold-bright);
+}
+.rp-preview-field {
+  margin-top: 0.55rem;
+}
+.rp-preview-field label {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+  opacity: 0.85;
+}
+.rp-preview-field p {
+  margin: 0.15rem 0 0;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+.rp-preview-actions {
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+.rp-preview-actions button {
+  background: linear-gradient(180deg, #d9b45c, #a8842f);
+  border: 1px solid var(--gold);
+  border-radius: 6px;
+  color: #1a1508;
+  font-weight: 700;
+  font-size: 0.82rem;
+  padding: 0.4rem 1rem;
+  cursor: pointer;
+}
+.rp-card {
+  background: var(--stone-light);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.75rem 0.95rem;
+  margin-bottom: 0.6rem;
+}
+.rp-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.rp-head b {
+  font-size: 1.02rem;
+}
+.rp-tools {
+  margin-left: auto;
+  display: flex;
+  gap: 0.3rem;
+}
+.rp-summary {
+  color: var(--muted);
+  font-size: 0.88rem;
+  margin: 0.4rem 0 0;
+}
+.rp-text {
+  white-space: pre-wrap;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  margin: 0.55rem 0 0;
+}
+.rp-fields {
+  margin-top: 0.45rem;
+}
+.rp-fields summary {
+  cursor: pointer;
+  color: var(--gold-bright);
+  font-size: 0.82rem;
+}
+.rp-fields .rp-text {
+  margin-top: 0.4rem;
+}
+.rp-cat {
+  background: rgba(200, 164, 77, 0.12);
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  color: var(--gold-bright);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.1rem 0.55rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 /* ---------------- misc ---------------- */

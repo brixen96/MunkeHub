@@ -47,3 +47,5 @@ helper/helper.exe
 
 # Editor
 *.code-workspace
+
+.vscode/

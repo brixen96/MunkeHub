@@ -33,6 +33,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,7 +45,11 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.7.7"
+const version = "0.8.1"
+
+// defaultAPI is the public MunkeHub link — used when a first-run user just
+// presses Enter at the server-address prompt.
+const defaultAPI = "http://87.62.99.97:4712"
 
 // Matches ["syncJSON"]="..." or syncJSON="..." in the SavedVariables file.
 var syncRe = regexp.MustCompile(`\[?"syncJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
@@ -69,6 +74,12 @@ var craftRe = regexp.MustCompile(`\[?"craftJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
 
 // Matches ["ahScanJSON"]="..." (full auction house scan for the Gold tab).
 var ahScanRe = regexp.MustCompile(`\[?"ahScanJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["snipeJSON"]="..." (live browse-poll prices for watched items).
+var snipeRe = regexp.MustCompile(`\[?"snipeJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["ahOpen"]=true / false (is the in-game AH window open).
+var ahOpenRe = regexp.MustCompile(`\[?"ahOpen"?\]\s*=\s*(true|false)`)
 
 const defaultGlob = `C:\Program Files (x86)\World of Warcraft\_forever_\WTF\Account\*\SavedVariables\MunkeHub.lua`
 
@@ -96,6 +107,7 @@ func startPresence(apiURL, token string, getContent func() []byte) {
 	go func() {
 		var lastOnline bool
 		var lastPost time.Time
+		var lastAHOpen bool
 		for range time.Tick(60 * time.Second) {
 			online := wowRunning()
 			changed := online != lastOnline
@@ -118,7 +130,20 @@ func startPresence(apiURL, token string, getContent func() []byte) {
 				lastOnline = online
 				continue // no sync yet — nothing to attribute the heartbeat to
 			}
-			body, _ := json.Marshal(map[string]any{"name": name, "online": online})
+			// is the in-game auction house window open? (addon writes ahOpen)
+			// SavedVariables only flush on /reload, so this is best-effort and
+			// may lag — the addon also keeps the live poll fresh while open.
+				observedAHOpen := false
+				if content := getContent(); content != nil {
+					if m := ahOpenRe.FindSubmatch(content); m != nil {
+						observedAHOpen = string(m[1]) == "true"
+					}
+				}
+				if observedAHOpen != lastAHOpen {
+					lastAHOpen = observedAHOpen
+					logf("presence: AH window %s", map[bool]string{true: "OPEN", false: "closed"}[observedAHOpen])
+				}
+				body, _ := json.Marshal(map[string]any{"name": name, "online": online, "ah_open": observedAHOpen})
 			req, err := http.NewRequest("POST", strings.TrimRight(apiURL, "/")+"/api/v1/presence", bytes.NewReader(body))
 			if err != nil {
 				continue
@@ -302,6 +327,7 @@ func checkUpdate(apiURL string) {
 // --- silent mode: log to file instead of console ---------------------------
 var (
 	silent  bool
+	debug   bool // -debug: log every tick, every field, every POST
 	logFile *os.File
 )
 
@@ -314,6 +340,13 @@ func logf(format string, args ...any) {
 		return
 	}
 	fmt.Println(msg)
+}
+
+// debugf only speaks when -debug is on — used for per-tick noise.
+func debugf(format string, args ...any) {
+	if debug {
+		logf(format, args...)
+	}
 }
 
 // --- auto-start with Windows (HKCU Run key, no admin needed) --------------
@@ -407,6 +440,110 @@ func post(apiURL, token, path, payload string) error {
 	return nil
 }
 
+// injectSnipeWanted fetches the wanted item ids and writes them into the
+// SavedVariables file as snipeWanted, so the addon polls them on next launch.
+// Only called while WoW is closed — the file must not be touched live.
+func injectSnipeWanted(apiURL, token, path string) {
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(apiURL, "/")+"/api/v1/gold/sniper/ids", nil)
+	if err != nil {
+		logf("snipe: build request failed: %v", err)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 10 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		logf("snipe: fetch wanted ids failed: %v", err)
+		return
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode != http.StatusOK {
+		logf("snipe: fetch wanted ids HTTP %d", res.StatusCode)
+		return
+	}
+	var out struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		logf("snipe: bad ids payload: %v", err)
+		return
+	}
+	if len(out.IDs) == 0 {
+		debugf("snipe: no watched ids on the API")
+		return
+	}
+	// build a Lua table literal: { [123]=true, [456]=true }
+	var b strings.Builder
+	b.WriteString("{")
+	for _, id := range out.IDs {
+		fmt.Fprintf(&b, "[%d]=true,", id)
+	}
+	b.WriteString("}")
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		logf("snipe: read SavedVariables failed: %v", err)
+		return
+	}
+	re := regexp.MustCompile(`\[?"snipeWanted"?\]\s*=\s*\{[^}]*\}`)
+	repl := fmt.Sprintf(`["snipeWanted"] = %s`, b.String())
+	updated := re.ReplaceAll(content, []byte(repl))
+	if string(updated) == string(content) {
+		debugf("snipe: wanted ids unchanged (%d)", len(out.IDs))
+		return // nothing changed (no snipeWanted line yet, or same ids)
+	}
+	if err := os.WriteFile(path, updated, 0644); err != nil {
+		logf("snipe: write failed: %v", err)
+		return
+	}
+	logf("snipe: injected %d wanted ids", len(out.IDs))
+}
+
+// startTokenServer serves the member's token on 127.0.0.1 so the MunkeHub
+// website can pick it up automatically — no more pasting tokens into the
+// browser. Loopback only: the listener binds 127.0.0.1, so nothing on the
+// LAN (or the internet) can reach it. The website probes this on load.
+//
+// Endpoints:
+//   GET /token  -> {"token":"…","version":"0.8.0"}  (CORS: any localhost page)
+//   GET /health -> {"ok":true}
+func startTokenServer(token string) {
+	mux := http.NewServeMux()
+	cors := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("/token", cors(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": token, "version": version})
+	}))
+	mux.HandleFunc("/health", cors(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:4714")
+	if err != nil {
+		// Port busy = an older helper instance is already serving. Not fatal.
+		logf("token server: %v (another helper instance running?)", err)
+		return
+	}
+	logf("token server: http://127.0.0.1:4714 (website auto-login)")
+	go func() {
+		if err := http.Serve(ln, mux); err != nil {
+			logf("token server stopped: %v", err)
+		}
+	}()
+}
+
 func main() {
 	token := flag.String("token", "", "personal token from the MunkeHub admin (required)")
 	apiURL := flag.String("api", "http://localhost:4711", "MunkeHub API base URL")
@@ -417,9 +554,11 @@ func main() {
 	uninstall := flag.Bool("uninstall", false, "remove automatic startup")
 	silentFlag := flag.Bool("silent", false, "run without console output (log to helper.log)")
 	noUpdate := flag.Bool("noupdate", false, "skip the self-update check at startup")
+	debugFlag := flag.Bool("debug", false, "verbose logging: every tick, every field, every POST")
 	flag.Parse()
 
 	silent = *silentFlag
+	debug = *debugFlag
 	if silent {
 		exe, _ := os.Executable()
 		logFile, _ = os.OpenFile(filepath.Join(filepath.Dir(exe), "helper.log"),
@@ -483,10 +622,12 @@ func main() {
 		// First run (generic download): ask once, save for next time
 		reader := bufio.NewReader(os.Stdin)
 		if !apiFromFlag && cfg.API == "" {
-			fmt.Print("MunkeHub server address (e.g. http://1.2.3.4:4712): ")
+			fmt.Printf("MunkeHub server address [%s]: ", defaultAPI)
 			line, _ := reader.ReadString('\n')
 			if s := strings.TrimSpace(line); s != "" {
 				*apiURL = strings.TrimRight(s, "/")
+			} else {
+				*apiURL = defaultAPI // Enter = use the guild's public link
 			}
 		}
 		fmt.Print("No token found. Paste your personal MunkeHub token (ask Emil): ")
@@ -508,6 +649,11 @@ func main() {
 			_ = os.WriteFile(cfgPath, b, 0600)
 		}
 		fmt.Println("Token saved — you won't be asked again.")
+	}
+
+	// Auto-login for the website: serve the token on localhost (loopback only).
+	if *token != "" {
+		startTokenServer(*token)
 	}
 
 	path, err := findFile(*file)
@@ -544,8 +690,34 @@ func main() {
 		return b
 	})
 
+	// Sniper: WoW addons cannot do HTTP, so while WoW is CLOSED we fetch the
+	// wanted item ids and write them into the SavedVariables file. The addon
+	// reads snipeWanted on the next launch and polls those ids live.
+	go func() {
+		for range time.Tick(60 * time.Second) {
+			if wowRunning() {
+				continue // never touch the file while the client is running
+			}
+			injectSnipeWanted(*apiURL, *token, path)
+		}
+	}()
+
 	var lastMod time.Time
 	var lastSize int64
+
+	// postField logs what it found and how long the API took (debug mode),
+	// then POSTs. Returns an error so the caller can retry next tick.
+	postField := func(field, endpoint, payload string) error {
+		t0 := time.Now()
+		err := post(*apiURL, *token, endpoint, payload)
+		took := time.Since(t0).Round(time.Millisecond)
+		if err != nil {
+			logf("%s: POST %s FAILED after %s: %v", field, endpoint, took, err)
+			return err
+		}
+		debugf("%s: POST %s ok (%d bytes, %s)", field, endpoint, len(payload), took)
+		return nil
+	}
 
 	sync := func() {
 		info, err := os.Stat(path)
@@ -554,8 +726,11 @@ func main() {
 			return
 		}
 		if info.ModTime().Equal(lastMod) && info.Size() == lastSize {
+			debugf("file unchanged (mod %s, %d bytes)", info.ModTime().Format("15:04:05"), info.Size())
 			return // unchanged since last sync
 		}
+		logf("file changed: mod %s -> %s, %d bytes — syncing", lastMod.Format("15:04:05"),
+			info.ModTime().Format("15:04:05"), info.Size())
 		content, err := os.ReadFile(path)
 		if err != nil {
 			logf("read error: %v", err)
@@ -563,8 +738,8 @@ func main() {
 		}
 		// 1. Own stats
 		if payload, err := extractField(content, syncRe, "syncJSON"); err == nil && strings.TrimSpace(payload) != "" {
-			if err := post(*apiURL, *token, "/api/v1/characters", payload); err != nil {
-				logf("post error: %v", err)
+			debugf("syncJSON: %d bytes", len(payload))
+			if err := postField("syncJSON", "/api/v1/characters", payload); err != nil {
 				return // don't update lastMod — retry next tick
 			}
 		} else if err != nil {
@@ -573,56 +748,56 @@ func main() {
 
 		// 2. Relayed guild members (received in-game via CHAT_MSG_ADDON)
 		if relay, err := extractField(content, relayRe, "relayJSON"); err == nil && strings.TrimSpace(relay) != "" {
-			if err := post(*apiURL, *token, "/api/v1/relay", relay); err != nil {
-				logf("relay error: %v", err)
+			if err := postField("relayJSON", "/api/v1/relay", relay); err != nil {
 				return
 			}
 		}
 
 		// 3. Own character detail (spec/zone/gear) — helper path only
 		if detail, err := extractField(content, detailRe, "detailJSON"); err == nil && strings.TrimSpace(detail) != "" {
-			if err := post(*apiURL, *token, "/api/v1/characters/detail", detail); err != nil {
-				logf("detail error: %v", err)
+			if err := postField("detailJSON", "/api/v1/characters/detail", detail); err != nil {
 				return
 			}
 		}
 
 		// 4. Own bag contents (auction value view) — helper path only
 		if bags, err := extractField(content, bagsRe, "bagsJSON"); err == nil && strings.TrimSpace(bags) != "" {
-			if err := post(*apiURL, *token, "/api/v1/characters/bags", bags); err != nil {
-				logf("bags error: %v", err)
+			if err := postField("bagsJSON", "/api/v1/characters/bags", bags); err != nil {
 				return
 			}
 		}
 
 		// 5. Own quest log (Quests tab) — helper path only
 		if quest, err := extractField(content, questRe, "questJSON"); err == nil && strings.TrimSpace(quest) != "" {
-			if err := post(*apiURL, *token, "/api/v1/characters/quests", quest); err != nil {
-				logf("quests error: %v", err)
+			if err := postField("questJSON", "/api/v1/characters/quests", quest); err != nil {
 				return
 			}
 		}
 
 		// 6. Own learned recipes (Guides tab) — helper path only
 		if recipes, err := extractField(content, recipesRe, "recipesJSON"); err == nil && strings.TrimSpace(recipes) != "" {
-			if err := post(*apiURL, *token, "/api/v1/characters/recipes", recipes); err != nil {
-				logf("recipes error: %v", err)
+			if err := postField("recipesJSON", "/api/v1/characters/recipes", recipes); err != nil {
 				return
 			}
 		}
 
 		// 7. Own profession skill + Legacy talents (Craft Planner) — helper only
 		if craft, err := extractField(content, craftRe, "craftJSON"); err == nil && strings.TrimSpace(craft) != "" {
-			if err := post(*apiURL, *token, "/api/v1/characters/craft", craft); err != nil {
-				logf("craft error: %v", err)
+			if err := postField("craftJSON", "/api/v1/characters/craft", craft); err != nil {
 				return
 			}
 		}
 
 		// 8. Full auction house scan (Gold tab) — helper only
 		if scan, err := extractField(content, ahScanRe, "ahScanJSON"); err == nil && strings.TrimSpace(scan) != "" {
-			if err := post(*apiURL, *token, "/api/v1/ah/scan", scan); err != nil {
-				logf("ah scan error: %v", err)
+			if err := postField("ahScanJSON", "/api/v1/ah/scan", scan); err != nil {
+				return
+			}
+		}
+
+		// 9. Sniper live prices (Gold tab) — helper only
+		if sn, err := extractField(content, snipeRe, "snipeJSON"); err == nil && strings.TrimSpace(sn) != "" {
+			if err := postField("snipeJSON", "/api/v1/ah/sniper/seen", sn); err != nil {
 				return
 			}
 		}

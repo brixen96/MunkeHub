@@ -1,7 +1,8 @@
 // One-off: seed a local API's ah_cache with real blackwater data so the
 // Gold tab can be tested offline. Writes the SQLite file directly with
 // modernc.org/sqlite (same driver the API uses).
-//   go run scripts/seed/main.go [dbPath]
+//
+//	go run scripts/seed/main.go [dbPath]
 package main
 
 import (

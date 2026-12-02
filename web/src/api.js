@@ -8,8 +8,25 @@ async function get(path) {
   return res.json();
 }
 
+// Auto-login: the MunkeHub helper serves the member's token on localhost
+// (127.0.0.1:4714, loopback only). If it answers, the site fills the token
+// automatically — no pasting. Resolves null when no helper is running.
+export async function probeHelperToken() {
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 1500);
+    const res = await fetch("http://127.0.0.1:4714/token", { signal: ctl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && data.token ? data.token : null;
+  } catch {
+    return null; // no helper running — the site falls back to the pasted token
+  }
+}
+
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.39";
+export const WEB_VERSION = "0.8.58";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -122,6 +139,54 @@ export const api = {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(data),
     }).then((r) => r.json()),
+  // Roleplay: profiles, journals, scenes, lore (reads public, writes member token).
+  rp: () => get("/rp"),
+  // "Who am I": my characters + my profiles (member token required).
+  rpMe: (token) =>
+    fetch("/api/v1/rp/me", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
+  // AI full-profile draft from the character's game data (preview before save).
+  rpProfileDraft: (character, token) =>
+    fetch("/api/v1/rp/profiles/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ character }),
+    }).then((r) => r.json()),
+  rpProfileSave: (data, token) =>
+    fetch("/api/v1/rp/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  rpJournalAdd: (data, token) =>
+    fetch("/api/v1/rp/journals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  rpSceneAdd: (data, token) =>
+    fetch("/api/v1/rp/scenes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  rpLoreSave: (data, token) =>
+    fetch("/api/v1/rp/lore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  rpDelete: (kind, id, token) =>
+    fetch(`/api/v1/rp/${kind}/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json()),
+  // AI field suggestion (DeepSeek V4 Flash) — one call per button press.
+  rpSuggest: (data, token) =>
+    fetch("/api/v1/rp/suggest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
   // Guild watchlist (⭐) — friends-only site, no auth by design.
   ahWatchlist: () => get("/ah/watchlist"),
   ahWatchAdd: (id) =>
@@ -143,6 +208,14 @@ export const api = {
   ahScanStatus: () => get("/ah/scan/status"),
   // Live flips priced from the in-game scan.
   ahLiveFlips: () => get("/ah/live-flips"),
+  // Biggest price drops since the previous scan (the real flip signal).
+  ahScanMovers: () => get("/ah/scan/movers"),
+  // Gold + bags value + queued buy cost.
+  goldNetWorth: (name = "") =>
+    get(`/gold/networth${name ? "?name=" + encodeURIComponent(name) : ""}`),
+  // Real gold/hour, best day, average sale from the ledger.
+  goldLedgerStats: (name = "") =>
+    get(`/gold/ledger/stats${name ? "?name=" + encodeURIComponent(name) : ""}`),
   // Alerts: target price per item + whether it hit now.
   goldAlerts: () => get("/gold/alerts"),
   goldAlertAdd: (itemId, target, note = "") =>
@@ -177,4 +250,10 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     }).then((r) => r.json()),
+  // Sniper (Option A, advisory): watched items under target, live first.
+  goldSniper: () => get("/gold/sniper"),
+  // One cached AI appraisal per item (free Baidu model server-side).
+  goldSniperAppraise: (itemId) => get(`/gold/sniper/appraise?item_id=${itemId}`),
+  // Connection health: API / helper / in-game AH (3-dot indicator).
+  goldHealth: () => get("/gold/health"),
 };

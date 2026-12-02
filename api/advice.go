@@ -444,7 +444,12 @@ func callLLM(apiKey, system, user string, maxTokens int, temperature float64) (j
 	if model == "" {
 		model = "deepseek/deepseek-chat"
 	}
+	return callLLMModel(model, apiKey, system, user, maxTokens, temperature)
+}
 
+// callLLMModel is callLLM with an explicit model — the sniper uses the free
+// Baidu model, the advisor keeps its default.
+func callLLMModel(model, apiKey, system, user string, maxTokens int, temperature float64) (json.RawMessage, error) {
 	body, _ := json.Marshal(map[string]any{
 		"model": model,
 		"messages": []map[string]string{

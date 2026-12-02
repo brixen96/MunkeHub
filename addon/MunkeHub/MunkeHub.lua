@@ -1,4 +1,4 @@
--- MunkeHub v0.8.39 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.52 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -22,6 +22,10 @@ local defaults = {
     legacyTreeIDs = {}, -- trait tree ids that matched Legacy talents (cache)
     ahScanJSON = "", -- full auction house scan (helper path ONLY — Gold tab)
     ahScanAt = 0,    -- last successful scan (time())
+    snipeJSON = "",  -- live browse-poll prices for watched items (helper path ONLY)
+    snipeAt = 0,     -- last snipe poll (time())
+    snipeWanted = {}, -- item ids to snipe (helper injects while WoW is closed)
+    ahOpen = false,  -- is the in-game AH window open right now? (helper reads)
 }
 
 local function Print(msg)
@@ -588,18 +592,33 @@ end
 -- live flip list (minutes old, not the hourly blackwater snapshot).
 -- ---------------------------------------------------------------------------
 local AH_SCAN_COOLDOWN = 15 * 60 -- seconds between full scans (server rule)
-local AH_SCAN_BATCH = 500        -- listings per frame — never stall the client
+local AH_SCAN_BATCH = 500        -- listings per build step (chunked across frames)
+local AH_SCAN_TIMEOUT = 90       -- seconds before we declare the server silent
 
-local function BuildAHScanJSON()
+local function AHIsOpen()
+    return MunkeHubDB ~= nil and MunkeHubDB.ahOpen == true
+end
+
+-- Heartbeat ticker: while a scan waits for the server we say so out loud,
+-- and if the server never answers we fail loudly instead of hanging forever.
+local ScanProgress
+
+local function StopScanProgress()
+    if ScanProgress then ScanProgress:Cancel(); ScanProgress = nil end
+end
+
+-- Build the payload in chunks of AH_SCAN_BATCH listings per frame so a
+-- 100k+ listing snapshot never freezes the client. done(listings, payload).
+local function BuildAHScanJSONAsync(done)
     local api = C_AuctionHouse
-    if not api or not api.ReplicateItems then return "" end
+    if not api or not api.ReplicateItems then done(0, "") return end
     local total = api.GetNumReplicateItems and api.GetNumReplicateItems() or 0
-    if total <= 0 then return "" end
+    if total <= 0 then done(0, "") return end
 
     local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
-    local parts = {}
-    local index = 1
-    while index <= total do
+    local parts, index = {}, 1
+
+    local function Step()
         local last = math.min(index + AH_SCAN_BATCH - 1, total)
         for i = index, last do
             local info = { api.GetReplicateItemInfo(i) }
@@ -614,19 +633,27 @@ local function BuildAHScanJSON()
             end
         end
         index = last + 1
+        if index <= total then
+            C_Timer.After(0, Step)
+            return
+        end
+        if #parts == 0 then done(0, "") return end
+        local name = UnitName("player") or ""
+        local realm = GetRealmName() or ""
+        done(#parts, string.format('{"name":"%s","realm":"%s","at":%d,"items":[%s]}',
+            esc(name), esc(realm), time(), table.concat(parts, ",")))
     end
-    if #parts == 0 then return "" end
-
-    local name = UnitName("player") or ""
-    local realm = GetRealmName() or ""
-    return string.format('{"name":"%s","realm":"%s","at":%d,"items":[%s]}',
-        esc(name), esc(realm), time(), table.concat(parts, ","))
+    Step()
 end
 
 local function StartAHScan()
     local api = C_AuctionHouse
     if not api or not api.ReplicateItems then
         Print("|cffff4444this client has no auction house API|r")
+        return
+    end
+    if not AHIsOpen() then
+        Print("|cffff4444auction house window is closed|r — open it first, the server only answers while it is open.")
         return
     end
     local last = tonumber(MunkeHubDB and MunkeHubDB.ahScanAt) or 0
@@ -637,44 +664,174 @@ local function StartAHScan()
         return
     end
     if ScanFrame.inProgress then
-        Print("|cffffffffscan already running|r")
+        Print(string.format("|cffffffffscan already running|r for %ds — /mh status shows where it is",
+            time() - (ScanFrame.startedAt or time())))
         return
     end
     ScanFrame.inProgress = true
-    ScanFrame.failed = false
+    ScanFrame.received = false
+    ScanFrame.startedAt = time()
+    -- Re-register on EVERY scan. The event fires once per update and the
+    -- handler drops it after the first one (the AH fires it when it opens),
+    -- so a single registration at load left later scans listening to nothing:
+    -- the server answered into the void and /mh scan hung forever.
+    ScanFrame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
     api.ReplicateItems()
-    Print("|cffffffffscanning the auction house…|r this takes a few seconds.")
+    Print("|cffffffffscanning the auction house…|r waiting for the server (heartbeat every 20s, gives up after 90s).")
+
+    StopScanProgress()
+    local started, nextNudge = time(), 10
+    ScanProgress = C_Timer.NewTicker(1, function()
+        if not ScanFrame.inProgress then StopScanProgress() return end
+        local elapsed = time() - started
+        if elapsed >= AH_SCAN_TIMEOUT then
+            ScanFrame:CancelScan(string.format(
+                "no reply from the server after %ds — close and reopen the auction house, then /mh scan again.",
+                elapsed))
+            return
+        end
+        if elapsed >= nextNudge then
+            Print(string.format("|cffffffff…scan still running|r %ds%s", elapsed,
+                ScanFrame.received and " (server replied, reading listings…)" or " (waiting for the server)"))
+            nextNudge = elapsed + 20
+        end
+    end)
 end
 
--- The scan frame: one hidden frame owns the event + the progress bar.
+-- The scan frame: one hidden frame owns the reply event + the heartbeat.
 ScanFrame = CreateFrame("Frame", "MunkeHubScanFrame", UIParent)
 ScanFrame.inProgress = false
-ScanFrame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+ScanFrame.received = false
 ScanFrame:RegisterEvent("AUCTION_HOUSE_CLOSED")
+
+function ScanFrame:CancelScan(reason)
+    self.inProgress = false
+    self.received = false
+    self:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+    StopScanProgress()
+    if reason then Print("|cffff4444" .. reason .. "|r") end
+    if ScanWindow and ScanWindow.Refresh then ScanWindow.Refresh() end
+end
+
 ScanFrame:SetScript("OnEvent", function(self, event)
     if event == "REPLICATE_ITEM_LIST_UPDATE" then
-        self:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
-        local payload = BuildAHScanJSON()
-        if payload ~= "" then
-            MunkeHubDB.ahScanJSON = payload
-            MunkeHubDB.ahScanAt = time()
-            local n = 0
-            for _ in gmatch(payload, '"i":') do n = n + 1 end
-            Print(string.format("|cffffffffscan done: %s listings|r — /reload or wait for the helper to upload.",
-                n))
-        else
-            Print("|cffff4444scan came back empty|r — try again in a minute.")
+        if not self.inProgress then
+            -- stray update (the AH fires this when it opens): ignore it and
+            -- stay armed — this is what used to eat the scan's listener.
+            return
         end
-        self.inProgress = false
-        if ScanWindow.Refresh then ScanWindow.Refresh() end
-    elseif event == "AUCTION_HOUSE_CLOSED" then
+        self.received = true
         self:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
-        if self.inProgress then
+        StopScanProgress()
+        Print("|cffffffffserver replied|r — reading listings…")
+        BuildAHScanJSONAsync(function(n, payload)
+            if not self.inProgress then return end -- cancelled while reading
             self.inProgress = false
-            Print("|cffff4444scan cancelled|r (auction house closed).")
+            self.received = false
+            if payload ~= "" then
+                MunkeHubDB.ahScanJSON = payload
+                MunkeHubDB.ahScanAt = time()
+                Print(string.format("|cffffffffscan done: %s listings|r in %ds",
+                    n, time() - (self.startedAt or time())))
+                Print("SavedVariables only reach disk on |cffffffff/reload|r — type it now and the helper uploads within ~10s.")
+            else
+                Print("|cffff4444scan came back empty|r — the server sent no listings. Wait a minute, then /mh scan again.")
+            end
+            if ScanWindow and ScanWindow.Refresh then ScanWindow.Refresh() end
+        end)
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        if self.inProgress then
+            local stage = self.received and " while reading listings" or " before the server replied"
+            self:CancelScan("scan cancelled" .. stage .. " (auction house closed)")
+        else
+            self:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
         end
     end
 end)
+
+-- ---------------------------------------------------------------------------
+-- Sniper: live prices for WATCHED items only (Gold tab, Option A)
+--
+-- The full scan (ReplicateItems) is throttled to once per 15 min. Sniping
+-- does NOT need it: RequestBrowseResults(item) is the cheap query the
+-- default AH UI uses on every open — no 15-min lock. We poll only the items
+-- the helper injected into snipeWanted (the website's gold-alerts ids), every
+-- SNIPE_POLL seconds while the AH window is open. WoW addons CANNOT do HTTP,
+-- so the helper writes snipeWanted into this SavedVariables file while WoW is
+-- closed; it applies on the next launch. The helper uploads snipeJSON; the
+-- website shows hits + AI appraisal and the player confirms the buy.
+-- ---------------------------------------------------------------------------
+local SNIPE_POLL = 60             -- seconds between live polls (cheap query)
+
+local function BuildSnipeJSON()
+    local out = {}
+    for id, price in pairs(SnipeState or {}) do
+        if price and price > 0 then out[#out + 1] = string.format('"%d":%d', id, price) end
+    end
+    if #out == 0 then return "" end
+    return string.format('{"at":%d,"items":{%s}}', time(), table.concat(out, ","))
+end
+
+local function StoreSnipe(id, price)
+    if not id or not price or price <= 0 then return end
+    SnipeState = SnipeState or {}
+    SnipeState[id] = price
+    if MunkeHubDB then
+        MunkeHubDB.snipeJSON = BuildSnipeJSON()
+        MunkeHubDB.snipeAt = time()
+    end
+end
+
+-- The wanted id set the helper injected (empty table = no live poll yet).
+local function SnipeWanted()
+    local w = MunkeHubDB and MunkeHubDB.snipeWanted
+    if type(w) ~= "table" then return nil end
+    for id, on in pairs(w) do
+        if on and tonumber(id) then return w end
+    end
+    return nil
+end
+
+local SNIPE_PENDING_TTL = 90 -- seconds before an unanswered poll is retried
+
+local function PollSnipe()
+    local api = C_AuctionHouse
+    if not (api and api.RequestBrowseResults) then return end
+    local wanted = SnipeWanted()
+    if not wanted then return end
+    SnipePending = SnipePending or {}
+    local now = time()
+    for id in pairs(wanted) do
+        id = tonumber(id)
+        -- An item with NO auctions never comes back in the results, so a
+        -- permanent pending flag would silence it forever. Expire instead.
+        local sentAt = id and SnipePending[id]
+        if id and (not sentAt or now - sentAt > SNIPE_PENDING_TTL) then
+            SnipePending[id] = now
+            local item = (Item and Item.CreateFromItemID) and Item:CreateFromItemID(id) or nil
+            if item and item.ContinueOnItemLoad then
+                item:ContinueOnItemLoad(function()
+                    if C_AuctionHouse and C_AuctionHouse.RequestBrowseResults then
+                        C_AuctionHouse.RequestBrowseResults(item)
+                    end
+                end)
+            end
+        end
+    end
+end
+
+local function OnSnipeResults()
+    local api = C_AuctionHouse
+    if not (api and api.GetBrowseResults) then return end
+    local results = api.GetBrowseResults()
+    if type(results) ~= "table" then return end
+    for _, r in ipairs(results) do
+        local id = r.itemID
+        local buyout = r.buyoutAmount or 0
+        if id and buyout and buyout > 0 then StoreSnipe(id, buyout) end
+        if SnipePending then SnipePending[id] = nil end
+    end
+end
 
 -- ---------------------------------------------------------------------------
 -- Guild relay: broadcast our stats, collect everyone else's
@@ -819,7 +976,6 @@ end)
 -- Core frame: load SavedVariables, then we're ready
 -- ---------------------------------------------------------------------------
 local core = CreateFrame("Frame", "MunkeHubFrame", UIParent)
-local core = CreateFrame("Frame", "MunkeHubFrame", UIParent)
 local tickerStarted = false
 core:RegisterEvent("ADDON_LOADED")
 core:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -830,6 +986,15 @@ core:RegisterEvent("TIME_PLAYED_MSG")
 core:RegisterEvent("QUEST_LOG_UPDATE")
 core:RegisterEvent("QUEST_ACCEPTED")
 core:RegisterEvent("QUEST_TURNED_IN")
+-- sniper: live browse-poll prices while the AH window is open.
+-- Browse queries answer with AUCTION_HOUSE_BROWSE_RESULTS_UPDATED (see
+-- Blizzard_AuctionHouseBrowseResultsFrame); REPLICATE_ITEM_LIST_UPDATE is
+-- the full-snapshot event the scan uses. Listen to both so a price can
+-- never be missed on a client that only fires one of them.
+core:RegisterEvent("AUCTION_HOUSE_SHOW")
+core:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+core:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+core:RegisterEvent("AUCTION_HOUSE_CLOSED")
 core:SetScript("OnEvent", function(self, event, ...)
     if event == "CHAT_MSG_ADDON" then
         local prefix, message = ...
@@ -839,6 +1004,28 @@ core:SetScript("OnEvent", function(self, event, ...)
 
     if event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN" then
         if MunkeHubDB then MunkeHubDB.questJSON = BuildQuestJSON() end
+        return
+    end
+
+    if event == "AUCTION_HOUSE_SHOW" then
+        -- AH open: poll the wanted items every SNIPE_POLL seconds
+        if MunkeHubDB then MunkeHubDB.ahOpen = true end
+        SnipeState = SnipeState or {}
+        PollSnipe()
+        if not SnipeTicker then
+            SnipeTicker = C_Timer.NewTicker(SNIPE_POLL, PollSnipe)
+        end
+        return
+    end
+
+    if event == "REPLICATE_ITEM_LIST_UPDATE" or event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
+        OnSnipeResults()
+        return
+    end
+
+    if event == "AUCTION_HOUSE_CLOSED" then
+        if MunkeHubDB then MunkeHubDB.ahOpen = false end
+        if SnipeTicker then SnipeTicker:Cancel(); SnipeTicker = nil end
         return
     end
 
@@ -899,10 +1086,78 @@ end)
 -- ---------------------------------------------------------------------------
 local function ShowHelp()
     Print("commands:")
-    print("  |cffffffff/munkehub status|r            show sync + relay status")
+    print("  |cffffffff/munkehub status|r            full pipeline report (scan, sniper, helper)")
     print("  |cffffffff/munkehub sync|r              save character stats now")
     print("  |cffffffff/munkehub ah|r                open the auction house scan window")
     print("  |cffffffff/munkehub scan|r              scan the auction house now")
+    print("  |cffffffff/munkehub snipe|r             poll watched items now (AH must be open)")
+end
+
+-- Full pipeline report: every stage between "I pressed a button" and
+-- "the website shows it", with its age. If something is stuck, this says
+-- exactly WHERE it is stuck.
+local function PrintStatus()
+    local db = MunkeHubDB or {}
+    local now = time()
+    local ago = function(at)
+        at = tonumber(at) or 0
+        if at <= 0 then return "never" end
+        local d = now - at
+        if d < 60 then return d .. "s ago" end
+        if d < 3600 then return math.floor(d / 60) .. "m ago" end
+        return math.floor(d / 3600) .. "h ago"
+    end
+
+    Print("|cffffffff— pipeline status —|r")
+
+    -- 1. auction house window
+    if AHIsOpen() then
+        print("  AH window:      |cffffffffopen|r")
+    else
+        print("  AH window:      |cffff4444closed|r (open it for scans + live prices)")
+    end
+
+    -- 2. full scan
+    if ScanFrame.inProgress then
+        print(string.format("  full scan:      |cffffffffRUNNING %ds%s|r",
+            now - (ScanFrame.startedAt or now),
+            ScanFrame.received and " (reading listings)" or " (waiting for server)"))
+    else
+        local last = tonumber(db.ahScanAt) or 0
+        local n = 0
+        if db.ahScanJSON and db.ahScanJSON ~= "" then
+            for _ in gmatch(db.ahScanJSON, '"i":') do n = n + 1 end
+        end
+        local wait = AH_SCAN_COOLDOWN - (now - last)
+        if n > 0 then
+            print(string.format("  full scan:      |cffffffff%s listings, %s|r%s",
+                n, ago(last),
+                wait > 0 and string.format(" |cffaaaaaa(next in %d:%02d)|r",
+                    math.floor(wait / 60), wait % 60) or " |cff00ff96(ready)|r"))
+        else
+            print("  full scan:      |cffff4444no scan yet|r")
+        end
+    end
+
+    -- 3. sniper
+    local wanted = SnipeWanted()
+    local wantedN = 0
+    if type(db.snipeWanted) == "table" then
+        for _ in pairs(db.snipeWanted) do wantedN = wantedN + 1 end
+    end
+    if wantedN == 0 then
+        print("  sniper:         |cffff4444no watched items|r (set gold alerts on the website)")
+    else
+        local prices = 0
+        if db.snipeJSON and db.snipeJSON ~= "" then
+            for _ in gmatch(db.snipeJSON, '%d+:') do prices = prices + 1 end
+        end
+        print(string.format("  sniper:         |cffffffff%d watched, %d priced, last poll %s|r",
+            wantedN, prices, ago(db.snipeAt)))
+    end
+
+    -- 4. disk flush (the step everyone forgets)
+    print("  on disk:        |cffffffff/reload or logout|r writes SavedVariables — the helper only reads the file")
 end
 
 SLASH_MUNKEHUB1 = "/munkehub"
@@ -918,14 +1173,12 @@ SlashCmdList["MUNKEHUB"] = function(msg)
         ScanWindow.Refresh()
     elseif cmd == "scan" then
         StartAHScan()
+    elseif cmd == "snipe" then
+        PollSnipe()
+        Print("sniper: polling wanted items (needs the AH window open).")
     elseif cmd == "status" then
-        local payload = MunkeHubDB and MunkeHubDB.syncJSON or ""
+        PrintStatus()
         local relay = MunkeHubDB and MunkeHubDB.relayJSON or ""
-        if payload ~= "" then
-            Print("own stats: |cffffffffsaved|r — helper uploads. /reload writes to disk.")
-        else
-            Print("own stats: |cffff4444not saved yet|r — type /mh sync")
-        end
         local relayCount = 0
         for _ in gmatch(relay, '"owner"') do relayCount = relayCount + 1 end
         Print("relayed members: |cffffffff" .. relayCount .. "|r")

@@ -30,7 +30,8 @@ if (Test-Path $cfgPath) {
 
 if ($Reconfigure -or -not $cfg.apiUrl -or -not $cfg.adminToken) {
     if (-not $ApiUrl) {
-        $ApiUrl = Read-Host "API address friends use (e.g. http://<your-public-ip>:4712)"
+        $ApiUrl = Read-Host "API address friends use [http://87.62.99.97:4712]"
+        if (-not $ApiUrl) { $ApiUrl = "http://87.62.99.97:4712" }
     }
     if (-not $MintServer) {
         $MintServer = Read-Host "LAN API for minting (default http://brixmedia.local:4711)"

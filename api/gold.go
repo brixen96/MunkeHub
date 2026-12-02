@@ -46,7 +46,7 @@ func upsertAHScan(c *gin.Context, db *sql.DB) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if len(in.Items) > 20000 {
+	if len(in.Items) > 200000 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan too large"})
 		return
 	}
@@ -60,6 +60,28 @@ func upsertAHScan(c *gin.Context, db *sql.DB) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+
+	// Store an aggregated snapshot for the "movers" diff. Only the cheap
+	// index (item -> cheapest price) is kept, never the raw listings — a
+	// full scan is ~200k rows, the index is a few thousand.
+	idx := map[int64]int64{}
+	for _, it := range in.Items {
+		if it.I <= 0 || it.P <= 0 {
+			continue
+		}
+		if cur, seen := idx[it.I]; !seen || it.P < cur {
+			idx[it.I] = it.P
+		}
+	}
+	if len(idx) > 0 {
+		hb, _ := json.Marshal(idx)
+		now := time.Now().Unix()
+		db.Exec(`INSERT OR REPLACE INTO ah_scan_history (at, items, body) VALUES (?, ?, ?)`,
+			now, len(idx), string(hb))
+		// keep the last 48 snapshots (~12h at 4 scans/hour)
+		db.Exec(`DELETE FROM ah_scan_history WHERE at < ?`, now-48*900)
+	}
+
 	c.JSON(http.StatusOK, gin.H{"ok": true, "items": len(in.Items)})
 }
 
@@ -155,7 +177,17 @@ type liveFlip struct {
 // (minutes old) with the blackwater baseline as the sell price.
 func ahLiveFlips(c *gin.Context, db *sql.DB) {
 	scan := scanIndex(db)
-	if len(scan) == 0 {
+	live, _, liveAge := snipeCurrent(db)
+	// liveSniping is true when the in-game browse poll is fresh — then flips
+	// reprice every ~60s, not every 15 min.
+	anyLive := false
+	for _, a := range liveAge {
+		if a <= sniperStaleSeconds {
+			anyLive = true
+			break
+		}
+	}
+	if len(scan) == 0 && len(live) == 0 {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no auction scan yet — /mh scan in game"})
 		return
 	}
@@ -173,13 +205,25 @@ func ahLiveFlips(c *gin.Context, db *sql.DB) {
 		}
 	}
 
-	rows := []liveFlip{}
+	// buy price = freshest source (live poll > full scan)
+	buy := map[int64]float64{}
+	src := map[int64]string{}
 	for id, v := range scan {
+		buy[id] = v[0]
+		src[id] = "scan"
+	}
+	for id, v := range live {
+		buy[id] = v.price
+		src[id] = "live"
+	}
+
+	rows := []liveFlip{}
+	for id, buyCopper := range buy {
 		li, known := listings[id]
-		if !known || li.MinAsk <= 0 || v[0] <= 0 {
+		if !known || li.MinAsk <= 0 || buyCopper <= 0 {
 			continue
 		}
-		profit := li.MinAsk*(1-cut) - v[0]
+		profit := li.MinAsk*(1-cut) - buyCopper
 		if profit <= 0 {
 			continue
 		}
@@ -187,19 +231,28 @@ func ahLiveFlips(c *gin.Context, db *sql.DB) {
 		if li.MinAsk > 0 {
 			margin = profit / li.MinAsk
 		}
+		units := int64(0)
+		if v, ok := scan[id]; ok {
+			units = int64(v[1])
+		}
+		s := src[id]
+		if s == "live" && liveAge[id] > sniperStaleSeconds {
+			s = "stale"
+		}
 		rows = append(rows, liveFlip{
 			ItemID: id, Name: li.Name, Icon: li.Icon,
-			BuyCopper: v[0], SellCopper: li.MinAsk,
+			BuyCopper: buyCopper, SellCopper: li.MinAsk,
 			ProfitEach: profit, Margin: margin,
-			Units: int64(v[1]), Sold24h: li.Sold24h,
-			Source: "scan",
+			Units: units, Sold24h: li.Sold24h,
+			Source: s,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ProfitEach > rows[j].ProfitEach })
 	if len(rows) > 50 {
 		rows = rows[:50]
 	}
-	c.JSON(http.StatusOK, gin.H{"items": rows, "auction_cut": cut, "scanned": len(scan)})
+	c.JSON(http.StatusOK, gin.H{"items": rows, "auction_cut": cut,
+		"scanned": len(scan), "live": anyLive})
 }
 
 // --- alerts ----------------------------------------------------------------
@@ -531,6 +584,223 @@ func goldLedgerAdd(c *gin.Context, db *sql.DB) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// --- movers: biggest price drops since the previous scan --------------------
+
+type moverRow struct {
+	ItemID    int64   `json:"item_id"`
+	Name      string  `json:"name"`
+	Icon      string  `json:"icon"`
+	NowCopper float64 `json:"now_copper"`
+	WasCopper float64 `json:"was_copper"`
+	DropPct   float64 `json:"drop_pct"`
+	Sold24h   int64   `json:"sold_24h"`
+}
+
+// ahScanMovers serves GET /ah/scan/movers — items whose cheapest ask fell
+// most between the last two stored scans. This is the real flip signal.
+func ahScanMovers(c *gin.Context, db *sql.DB) {
+	var at1, at2 int64
+	var b1, b2 string
+	err := db.QueryRow(`SELECT at, body FROM ah_scan_history ORDER BY at DESC LIMIT 1`).Scan(&at1, &b1)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"items": []moverRow{}, "reason": "no history yet"})
+		return
+	}
+	if db.QueryRow(`SELECT at, body FROM ah_scan_history ORDER BY at DESC LIMIT 1 OFFSET 1`).Scan(&at2, &b2) != nil {
+		c.JSON(http.StatusOK, gin.H{"items": []moverRow{}, "reason": "need two scans"})
+		return
+	}
+	var cur, prev map[string]int64
+	if json.Unmarshal([]byte(b1), &cur) != nil || json.Unmarshal([]byte(b2), &prev) != nil {
+		c.JSON(http.StatusOK, gin.H{"items": []moverRow{}, "reason": "bad history"})
+		return
+	}
+	listings := listingIndex(db)
+	rows := []moverRow{}
+	for k, now := range cur {
+		var id int64
+		fmt.Sscanf(k, "%d", &id)
+		was, seen := prev[k]
+		if !seen || was <= 0 || now >= was {
+			continue
+		}
+		li, known := listings[id]
+		if !known {
+			continue
+		}
+		drop := float64(was-now) / float64(was) * 100
+		rows = append(rows, moverRow{
+			ItemID: id, Name: li.Name, Icon: li.Icon,
+			NowCopper: float64(now), WasCopper: float64(was),
+			DropPct: drop, Sold24h: li.Sold24h,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].DropPct > rows[j].DropPct })
+	if len(rows) > 40 {
+		rows = rows[:40]
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"items": rows, "from": time.Unix(at2, 0).UTC().Format(time.RFC3339),
+		"to": time.Unix(at1, 0).UTC().Format(time.RFC3339),
+	})
+}
+
+// --- net worth -------------------------------------------------------------
+
+// goldNetWorth serves GET /gold/networth — gold + bags value + buy-list cost.
+func goldNetWorth(c *gin.Context, db *sql.DB) {
+	name := c.Query("name")
+
+	var gold float64
+	if name != "" {
+		db.QueryRow(`SELECT COALESCE(SUM(CAST(gold AS REAL)), 0) FROM characters WHERE name = ?`, name).Scan(&gold)
+	} else {
+		db.QueryRow(`SELECT COALESCE(SUM(CAST(gold AS REAL)), 0) FROM characters`).Scan(&gold)
+	}
+
+	// bags: sum(count * cheapest known price)
+	bagsValue := 0.0
+	bagsItems := 0
+	listings := listingIndex(db)
+	scan := scanIndex(db)
+	q := `SELECT body FROM bags`
+	var args []any
+	if name != "" {
+		q += ` WHERE name = ?`
+		args = append(args, name)
+	}
+	if rows, err := db.Query(q, args...); err == nil {
+		for rows.Next() {
+			var body string
+			if rows.Scan(&body) != nil {
+				continue
+			}
+			var bg struct {
+				Items []struct {
+					ID int64 `json:"id"`
+					N  int   `json:"n"`
+				} `json:"items"`
+			}
+			if json.Unmarshal([]byte(body), &bg) != nil {
+				continue
+			}
+			for _, it := range bg.Items {
+				bagsItems += it.N
+				price := 0.0
+				if v, ok := scan[it.ID]; ok {
+					price = v[0]
+				} else if li, ok := listings[it.ID]; ok {
+					price = li.MinAsk
+				}
+				bagsValue += price * float64(it.N)
+			}
+		}
+		rows.Close()
+	}
+
+	// queued buy-list cost (open lines only)
+	buyCost := 0.0
+	if rows, err := db.Query(`SELECT item_id, qty FROM gold_buylist WHERE done = 0`); err == nil {
+		for rows.Next() {
+			var id int64
+			var qty int
+			if rows.Scan(&id, &qty) != nil {
+				continue
+			}
+			price := 0.0
+			if v, ok := scan[id]; ok {
+				price = v[0]
+			} else if li, ok := listings[id]; ok {
+				price = li.MinAsk
+			}
+			buyCost += price * float64(qty)
+		}
+		rows.Close()
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"gold": gold, "bags_value": bagsValue, "bags_items": bagsItems,
+		"buy_cost": buyCost, "total": gold + bagsValue,
+		"scanned": len(scan) > 0,
+	})
+}
+
+// --- ledger stats ----------------------------------------------------------
+
+// goldLedgerStats serves GET /gold/ledger/stats — real gold/hour, best day.
+func goldLedgerStats(c *gin.Context, db *sql.DB) {
+	name := c.Query("name")
+	where := ""
+	var args []any
+	if name != "" {
+		where = ` WHERE name = ?`
+		args = append(args, name)
+	}
+	var income, expense float64
+	var first, last string
+	db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN kind IN ('sale','income') THEN copper ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN kind NOT IN ('sale','income') THEN copper ELSE 0 END),0),
+		COALESCE(MIN(at),''), COALESCE(MAX(at),'') FROM gold_ledger`+where, args...).
+		Scan(&income, &expense, &first, &last)
+
+	out := gin.H{"income": income, "expense": expense, "net": income - expense}
+	if first == "" || last == "" {
+		out["hours"] = 0.0
+		out["per_hour"] = 0.0
+		out["best_day"] = ""
+		out["best_day_net"] = 0.0
+		out["avg_sale"] = 0.0
+		c.JSON(http.StatusOK, out)
+		return
+	}
+	t1, e1 := time.Parse("2006-01-02 15:04:05", first)
+	t2, e2 := time.Parse("2006-01-02 15:04:05", last)
+	hours := 0.0
+	if e1 == nil && e2 == nil && t2.After(t1) {
+		hours = t2.Sub(t1).Hours()
+	}
+	perHour := 0.0
+	if hours > 0 {
+		perHour = (income - expense) / hours
+	}
+
+	// best calendar day by net
+	type dayNet struct {
+		day string
+		net float64
+	}
+	byDay := map[string]float64{}
+	if rows, err := db.Query(`SELECT substr(at,1,10) d,
+		SUM(CASE WHEN kind IN ('sale','income') THEN copper ELSE -copper END) n
+		FROM gold_ledger`+where+` GROUP BY d`, args...); err == nil {
+		for rows.Next() {
+			var d string
+			var n float64
+			if rows.Scan(&d, &n) == nil {
+				byDay[d] = n
+			}
+		}
+		rows.Close()
+	}
+	best := dayNet{}
+	for d, n := range byDay {
+		if n > best.net {
+			best = dayNet{d, n}
+		}
+	}
+
+	var avgSale float64
+	db.QueryRow(`SELECT COALESCE(AVG(copper),0) FROM gold_ledger`+where+
+		` AND kind IN ('sale','income')`, args...).Scan(&avgSale)
+
+	out["hours"] = hours
+	out["per_hour"] = perHour
+	out["best_day"] = best.day
+	out["best_day_net"] = best.net
+	out["avg_sale"] = avgSale
+	c.JSON(http.StatusOK, out)
 }
 
 // keep strconv + fmt imported for future use in this file

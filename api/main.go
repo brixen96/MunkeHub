@@ -25,11 +25,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.39"
+const version = "0.8.58"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.7.7"
+const helperVersion = "0.8.1"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -62,10 +62,16 @@ type Character struct {
 
 func main() {
 	dbPath := envOr("MUNKEHUB_DB", "munkehub.db")
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
+	// WAL lets readers and one writer run together; busy_timeout makes a
+	// second writer WAIT (up to 5s) instead of failing with SQLITE_BUSY.
+	// A small pool (NOT 1): many handlers run a nested query while iterating
+	// open rows — with MaxOpenConns(1) that deadlocks and the helper times out.
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
+	db.SetMaxOpenConns(4)
 	defer db.Close()
 
 	if err := migrate(db); err != nil {
@@ -97,6 +103,9 @@ func main() {
 		// Roster: public read, token-protected write (helper posts with Bearer token)
 		api.GET("/characters", func(c *gin.Context) { listCharacters(c, db) })
 		api.POST("/characters", requireToken(db), func(c *gin.Context) { upsertCharacter(c, db) })
+		// Admin-only: wipe the roster + member sync data (start-fresh flush).
+		// Real characters re-sync from the game within minutes.
+		api.DELETE("/characters", requireAdmin(), func(c *gin.Context) { flushCharacters(c, db) })
 
 		// Guild relay: Emil's helper uploads everyone received in-game
 		api.POST("/relay", requireToken(db), func(c *gin.Context) { relayCharacters(c, db) })
@@ -141,6 +150,20 @@ func main() {
 		api.POST("/board/events", requireMemberOrAdmin(db), func(c *gin.Context) { createEvent(c, db) })
 		api.DELETE("/board/events/:id", requireMemberOrAdmin(db), func(c *gin.Context) { deleteEvent(c, db) })
 		api.POST("/board/events/:id/rsvp", requireMemberOrAdmin(db), func(c *gin.Context) { rsvpEvent(c, db) })
+
+		// Roleplay: profiles, journals, scenes, lore (reads public, writes member token)
+		api.GET("/rp", func(c *gin.Context) { rpData(c, db) })
+		// "Who am I": my characters + my profiles (member token required)
+		api.GET("/rp/me", requireToken(db), func(c *gin.Context) { rpMe(c, db) })
+		api.POST("/rp/profiles", requireMemberOrAdmin(db), func(c *gin.Context) { rpUpsertProfile(c, db) })
+		// AI full-profile draft from game data (one call, preview before saving)
+		api.POST("/rp/profiles/draft", requireMemberOrAdmin(db), func(c *gin.Context) { rpProfileDraft(c, db) })
+		api.POST("/rp/journals", requireMemberOrAdmin(db), func(c *gin.Context) { rpCreateJournal(c, db) })
+		api.POST("/rp/scenes", requireMemberOrAdmin(db), func(c *gin.Context) { rpCreateScene(c, db) })
+		api.POST("/rp/lore", requireMemberOrAdmin(db), func(c *gin.Context) { rpUpsertLore(c, db) })
+		// AI field suggestions (DeepSeek V4 Flash) — one uncached call per press
+		api.POST("/rp/suggest", requireMemberOrAdmin(db), func(c *gin.Context) { rpSuggest(c, db) })
+		api.DELETE("/rp/:kind/:id", requireMemberOrAdmin(db), func(c *gin.Context) { rpDelete(c, db) })
 
 		// Weekly AI digest preview (auto-posts on Sundays via the poller)
 		api.GET("/ah/digest", func(c *gin.Context) { ahDigestHandler(c, db) })
@@ -201,6 +224,9 @@ func main() {
 		// Gold tab: in-game full scan (token up) + live flips/alerts/buylist/ledger
 		api.POST("/ah/scan", requireToken(db), func(c *gin.Context) { upsertAHScan(c, db) })
 		api.GET("/ah/scan/status", func(c *gin.Context) { ahScanStatus(c, db) })
+		api.GET("/ah/scan/movers", func(c *gin.Context) { ahScanMovers(c, db) })
+		api.GET("/gold/networth", func(c *gin.Context) { goldNetWorth(c, db) })
+		api.GET("/gold/ledger/stats", func(c *gin.Context) { goldLedgerStats(c, db) })
 		api.GET("/ah/live-flips", func(c *gin.Context) { ahLiveFlips(c, db) })
 		api.GET("/gold/alerts", func(c *gin.Context) { goldAlertsList(c, db) })
 		api.POST("/gold/alerts", func(c *gin.Context) { goldAlertAdd(c, db) })
@@ -211,6 +237,14 @@ func main() {
 		api.DELETE("/gold/buylist/:id", func(c *gin.Context) { goldBuyRemove(c, db) })
 		api.GET("/gold/ledger", func(c *gin.Context) { goldLedger(c, db) })
 		api.POST("/gold/ledger", func(c *gin.Context) { goldLedgerAdd(c, db) })
+
+		// Sniper (Option A, advisory): live browse-poll prices (token up) +
+		// the under-target list + one cached AI appraisal per item.
+		api.POST("/ah/sniper/seen", requireToken(db), func(c *gin.Context) { ahSniperSeen(c, db) })
+		api.GET("/gold/sniper/ids", func(c *gin.Context) { ahSniperWanted(c, db) })
+		api.GET("/gold/sniper", func(c *gin.Context) { ahSniperList(c, db) })
+		api.GET("/gold/sniper/appraise", func(c *gin.Context) { snipeAppraise(c, db) })
+		api.GET("/gold/health", func(c *gin.Context) { goldHealth(c, db) })
 	}
 
 	// Auction House poller: refreshes the cache hourly, once shortly after boot.
@@ -289,7 +323,8 @@ func migrate(db *sql.DB) error {
 		CREATE TABLE IF NOT EXISTS presence (
 			name      TEXT PRIMARY KEY,
 			online    INTEGER NOT NULL DEFAULT 0,
-			last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+			last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+			ah_open   INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE IF NOT EXISTS orders (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -375,7 +410,54 @@ func migrate(db *sql.DB) error {
 			note       TEXT NOT NULL DEFAULT '',
 			at         TEXT NOT NULL DEFAULT (datetime('now'))
 		);
-		CREATE INDEX IF NOT EXISTS idx_ledger_name ON gold_ledger (name, at);`)
+		CREATE INDEX IF NOT EXISTS idx_ledger_name ON gold_ledger (name, at);
+		CREATE TABLE IF NOT EXISTS ah_scan_history (
+			at         INTEGER PRIMARY KEY,
+			items      INTEGER NOT NULL DEFAULT 0,
+			body       TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_scanhist_at ON ah_scan_history (at DESC);
+		CREATE TABLE IF NOT EXISTS ah_sniper_seen (
+			at    INTEGER PRIMARY KEY,
+			body  TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS rp_profiles (
+			character   TEXT PRIMARY KEY,
+			author      TEXT NOT NULL DEFAULT '',
+			summary     TEXT NOT NULL DEFAULT '',
+			backstory   TEXT NOT NULL DEFAULT '',
+			appearance  TEXT NOT NULL DEFAULT '',
+			personality TEXT NOT NULL DEFAULT '',
+			rp_rules    TEXT NOT NULL DEFAULT '',
+			token_id    INTEGER NOT NULL DEFAULT 0,
+			updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE TABLE IF NOT EXISTS rp_journals (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			character  TEXT NOT NULL DEFAULT '',
+			author     TEXT NOT NULL DEFAULT '',
+			title      TEXT NOT NULL,
+			body       TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE TABLE IF NOT EXISTS rp_scenes (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			title        TEXT NOT NULL,
+			participants TEXT NOT NULL DEFAULT '',
+			when_text    TEXT NOT NULL DEFAULT '',
+			location     TEXT NOT NULL DEFAULT '',
+			body         TEXT NOT NULL,
+			author       TEXT NOT NULL DEFAULT '',
+			created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE TABLE IF NOT EXISTS rp_lore (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			title      TEXT NOT NULL UNIQUE,
+			category   TEXT NOT NULL DEFAULT 'General',
+			body       TEXT NOT NULL,
+			author     TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+		);`)
 	if err != nil {
 		return err
 	}
@@ -394,6 +476,8 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE characters ADD COLUMN gold INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE characters ADD COLUMN prof_levels TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE event_rsvps ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
+		// 0.8.57: RP profile ownership (0 = unclaimed, pre-ownership rows)
+		`ALTER TABLE rp_profiles ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(alter); err != nil &&
 			!strings.Contains(err.Error(), "duplicate column") {
@@ -512,12 +596,14 @@ func requireToken(db *sql.DB) gin.HandlerFunc {
 }
 
 // requireMemberOrAdmin accepts either a member Bearer token or the admin token.
+// Sets tokenID (0 for admin) so handlers can enforce ownership.
 func requireMemberOrAdmin(db *sql.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
 			tok := strings.TrimPrefix(h, "Bearer ")
 			var id int64
 			if err := db.QueryRow(`SELECT id FROM tokens WHERE token = ?`, tok).Scan(&id); err == nil {
+				c.Set("tokenID", id)
 				c.Next()
 				return
 			}
@@ -646,6 +732,30 @@ func listCharacters(c *gin.Context, db *sql.DB) {
 	c.JSON(http.StatusOK, out)
 }
 
+// flushCharacters wipes the roster and per-character sync data so the guild
+// can start fresh (test members gone). Admin-only. Real characters re-sync
+// from the game within minutes (helper/relay). Deliberately KEEPS: tokens,
+// gold ledger/alerts/buylist (real economy history), auction scans, board
+// posts and roleplay content.
+func flushCharacters(c *gin.Context, db *sql.DB) {
+	// Order matters: no FK dependencies here, but count before deleting.
+	tables := []string{"characters", "presence", "bags", "quest_logs", "learned_recipes", "craft_state"}
+	deleted := map[string]int64{}
+	for _, t := range tables {
+		var n int64
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + t).Scan(&n); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": t + ": " + err.Error()})
+			return
+		}
+		if _, err := db.Exec(`DELETE FROM ` + t); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": t + ": " + err.Error()})
+			return
+		}
+		deleted[t] = n
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "deleted": deleted})
+}
+
 // upsertDetail stores spec/zone/gear detail for the caller's own character.
 func upsertDetail(c *gin.Context, db *sql.DB) {
 	var in struct {
@@ -745,19 +855,24 @@ func upsertCharacter(c *gin.Context, db *sql.DB) {
 		return
 	}
 	tokenID := c.GetInt64("tokenID")
-	if err := upsertChar(db, tokenID, in); err != nil {
+	if err := upsertChar(db, tokenID, in, true); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-func upsertChar(db *sql.DB, tokenID int64, in charIn) error {
+// upsertChar stores one character. claim=true for the member's OWN sync
+// (their token takes/keeps ownership — /rp/me and profile locks rely on it).
+// claim=false for relayed rows: a guild member's character seen through
+// Emil's relay must NOT be re-owned by the relayer.
+func upsertChar(db *sql.DB, tokenID int64, in charIn, claim bool) error {
 	_, err := db.Exec(`
 		INSERT INTO characters (token_id, name, last_name, realm, race, class, level, ilvl, bid, professions, prof_levels, gold, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
 		ON CONFLICT (name, realm) DO UPDATE SET
-			token_id = excluded.token_id, last_name = excluded.last_name,
+			token_id = CASE WHEN ? = 1 THEN excluded.token_id ELSE characters.token_id END,
+			last_name = excluded.last_name,
 			race = excluded.race,
 			class = excluded.class, level = excluded.level, ilvl = excluded.ilvl,
 			bid = excluded.bid,
@@ -766,8 +881,15 @@ func upsertChar(db *sql.DB, tokenID int64, in charIn) error {
 			gold = CASE WHEN excluded.gold > 0 THEN excluded.gold ELSE characters.gold END,
 			updated_at = datetime('now')`,
 		tokenID, in.Name, in.LastName, in.Realm, in.Race, in.Class, in.Level, in.ILvl, in.Bid,
-		in.Professions, in.ProfLevels, in.Gold)
+		in.Professions, in.ProfLevels, in.Gold, claimInt(claim))
 	return err
+}
+
+func claimInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // relayCharacters accepts an array of characters received via CHAT_MSG_ADDON.
@@ -786,7 +908,7 @@ func relayCharacters(c *gin.Context, db *sql.DB) {
 		if ch.Name == "" {
 			continue
 		}
-		if err := upsertChar(db, tokenID, ch); err != nil {
+		if err := upsertChar(db, tokenID, ch, false); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
