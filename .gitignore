@@ -49,3 +49,8 @@ helper/helper.exe
 *.code-workspace
 
 .vscode/
+
+# Python (not used in this repo — kept out in case a tool creates one)
+.venv/
+__pycache__/
+*.pyc
