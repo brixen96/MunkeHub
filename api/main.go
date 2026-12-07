@@ -25,7 +25,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.58"
+const version = "0.8.59"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -438,6 +438,7 @@ func migrate(db *sql.DB) error {
 			author     TEXT NOT NULL DEFAULT '',
 			title      TEXT NOT NULL,
 			body       TEXT NOT NULL,
+			token_id   INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 		CREATE TABLE IF NOT EXISTS rp_scenes (
@@ -448,6 +449,7 @@ func migrate(db *sql.DB) error {
 			location     TEXT NOT NULL DEFAULT '',
 			body         TEXT NOT NULL,
 			author       TEXT NOT NULL DEFAULT '',
+			token_id     INTEGER NOT NULL DEFAULT 0,
 			created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 		CREATE TABLE IF NOT EXISTS rp_lore (
@@ -456,6 +458,7 @@ func migrate(db *sql.DB) error {
 			category   TEXT NOT NULL DEFAULT 'General',
 			body       TEXT NOT NULL,
 			author     TEXT NOT NULL DEFAULT '',
+			token_id   INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);`)
 	if err != nil {
@@ -478,6 +481,10 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE event_rsvps ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
 		// 0.8.57: RP profile ownership (0 = unclaimed, pre-ownership rows)
 		`ALTER TABLE rp_profiles ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
+		// 0.8.59: author-locked deletes for journals / scenes / lore
+		`ALTER TABLE rp_journals ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE rp_scenes ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE rp_lore ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(alter); err != nil &&
 			!strings.Contains(err.Error(), "duplicate column") {

@@ -67,6 +67,53 @@ try {
     Check "/rp/me requires token" ($_.Exception.Response.StatusCode.value__ -eq 401)
 }
 
+# 10. Author-locked deletes for journals / scenes / lore (0.8.59)
+$j = Invoke-RestMethod -Method Post -Uri "$base/rp/journals" -Headers $hA -Body '{"character":"Thrakmar","author":"alice","title":"Alice journal","body":"Entry body"}'
+Check "alice creates journal" ($j.ok -eq $true)
+try {
+    Invoke-RestMethod -Method Delete -Uri "$base/rp/journals/$($j.id)" -Headers $hB | Out-Null
+    Check "bob blocked from deleting alice's journal" $false "(no error thrown)"
+} catch {
+    Check "bob blocked from deleting alice's journal" ($_.Exception.Response.StatusCode.value__ -eq 403) "(got $($_.Exception.Response.StatusCode.value__))"
+}
+$rp = Invoke-RestMethod "$base/rp"
+Check "journal survived bob's delete" ($null -ne ($rp.journals | Where-Object { $_.id -eq $j.id }))
+Check "journal carries token_id" (($rp.journals | Where-Object { $_.id -eq $j.id }).token_id -gt 0)
+$d = Invoke-RestMethod -Method Delete -Uri "$base/rp/journals/$($j.id)" -Headers $hA
+Check "alice deletes her own journal" ($d.ok -eq $true)
+
+$s = Invoke-RestMethod -Method Post -Uri "$base/rp/scenes" -Headers $hB -Body '{"title":"Bob scene","body":"Scene body","author":"bob"}'
+Check "bob creates scene" ($s.ok -eq $true)
+try {
+    Invoke-RestMethod -Method Delete -Uri "$base/rp/scenes/$($s.id)" -Headers $hA | Out-Null
+    Check "alice blocked from deleting bob's scene" $false "(no error thrown)"
+} catch {
+    Check "alice blocked from deleting bob's scene" ($_.Exception.Response.StatusCode.value__ -eq 403) "(got $($_.Exception.Response.StatusCode.value__))"
+}
+$d = Invoke-RestMethod -Method Delete -Uri "$base/rp/scenes/$($s.id)" -Headers $hB
+Check "bob deletes his own scene" ($d.ok -eq $true)
+
+# Lore: anyone may edit, only the creator may delete.
+Invoke-RestMethod -Method Post -Uri "$base/rp/lore" -Headers $hA -Body '{"title":"The Broken Keel","category":"Places","body":"Alice lore","author":"alice"}' | Out-Null
+$e = Invoke-RestMethod -Method Post -Uri "$base/rp/lore" -Headers $hB -Body '{"title":"The Broken Keel","category":"Places","body":"Bob edited this","author":"bob"}'
+Check "bob may edit alice's lore entry" ($e.ok -eq $true)
+$rp = Invoke-RestMethod "$base/rp"
+$l = $rp.lore | Where-Object { $_.title -eq "The Broken Keel" }
+Check "lore edit kept alice's ownership" ($l.token_id -gt 0 -and $l.body -eq "Bob edited this")
+try {
+    Invoke-RestMethod -Method Delete -Uri "$base/rp/lore/$($l.id)" -Headers $hB | Out-Null
+    Check "bob blocked from deleting alice's lore" $false "(no error thrown)"
+} catch {
+    Check "bob blocked from deleting alice's lore" ($_.Exception.Response.StatusCode.value__ -eq 403) "(got $($_.Exception.Response.StatusCode.value__))"
+}
+$d = Invoke-RestMethod -Method Delete -Uri "$base/rp/lore/$($l.id)" -Headers $hA
+Check "alice deletes her own lore entry" ($d.ok -eq $true)
+
+# 11. Admin (no member token) bypasses ownership
+$aj = Invoke-RestMethod -Method Post -Uri "$base/rp/journals" -Headers $hA -Body '{"character":"Thrakmar","author":"alice","title":"Admin test","body":"body"}'
+$d = Invoke-RestMethod -Method Delete -Uri "$base/rp/journals/$($aj.id)" -Headers $admin
+Check "admin can delete any entry" ($d.ok -eq $true)
+
 Write-Host ""
 if ($fail -eq 0) { Write-Host "ALL TESTS PASSED" -ForegroundColor Green; exit 0 }
 else { Write-Host "$fail TEST(S) FAILED" -ForegroundColor Red; exit 1 }

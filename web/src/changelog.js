@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.59",
+    date: "2026-12-07",
+    entries: [
+      "Journals, scenes and lore entries are now yours: only the member who wrote an entry can delete it — everyone can still read them, and lore stays editable by anyone (wiki style).",
+      "The ✕ button only appears on entries you own, so nobody deletes a guildmate's story by accident.",
+    ],
+  },
+  {
     version: "0.8.58",
     date: "2026-12-02",
     entries: [

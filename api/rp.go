@@ -44,6 +44,7 @@ type rpJournal struct {
 	Author    string `json:"author"`
 	Title     string `json:"title"`
 	Body      string `json:"body"`
+	TokenID   int64  `json:"token_id"` // owning member (0 = unclaimed)
 	CreatedAt string `json:"created_at"`
 }
 
@@ -55,6 +56,7 @@ type rpScene struct {
 	Location     string `json:"location"`
 	Body         string `json:"body"`
 	Author       string `json:"author"`
+	TokenID      int64  `json:"token_id"` // owning member (0 = unclaimed)
 	CreatedAt    string `json:"created_at"`
 }
 
@@ -64,6 +66,7 @@ type rpLore struct {
 	Category  string `json:"category"`
 	Body      string `json:"body"`
 	Author    string `json:"author"`
+	TokenID   int64  `json:"token_id"` // owning member (0 = unclaimed)
 	UpdatedAt string `json:"updated_at"`
 }
 
@@ -87,12 +90,12 @@ func rpData(c *gin.Context, db *sql.DB) {
 
 	journals := []rpJournal{}
 	jrows, err := db.Query(`
-		SELECT id, character, author, title, body, created_at
+		SELECT id, character, author, title, body, token_id, created_at
 		FROM rp_journals ORDER BY id DESC LIMIT 500`)
 	if err == nil {
 		for jrows.Next() {
 			var j rpJournal
-			if jrows.Scan(&j.ID, &j.Character, &j.Author, &j.Title, &j.Body, &j.CreatedAt) == nil {
+			if jrows.Scan(&j.ID, &j.Character, &j.Author, &j.Title, &j.Body, &j.TokenID, &j.CreatedAt) == nil {
 				journals = append(journals, j)
 			}
 		}
@@ -101,13 +104,13 @@ func rpData(c *gin.Context, db *sql.DB) {
 
 	scenes := []rpScene{}
 	srows, err := db.Query(`
-		SELECT id, title, participants, when_text, location, body, author, created_at
+		SELECT id, title, participants, when_text, location, body, author, token_id, created_at
 		FROM rp_scenes ORDER BY id DESC LIMIT 200`)
 	if err == nil {
 		for srows.Next() {
 			var s rpScene
 			if srows.Scan(&s.ID, &s.Title, &s.Participants, &s.WhenText,
-				&s.Location, &s.Body, &s.Author, &s.CreatedAt) == nil {
+				&s.Location, &s.Body, &s.Author, &s.TokenID, &s.CreatedAt) == nil {
 				scenes = append(scenes, s)
 			}
 		}
@@ -116,12 +119,12 @@ func rpData(c *gin.Context, db *sql.DB) {
 
 	lore := []rpLore{}
 	lrows, err := db.Query(`
-		SELECT id, title, category, body, author, updated_at
+		SELECT id, title, category, body, author, token_id, updated_at
 		FROM rp_lore ORDER BY category, title`)
 	if err == nil {
 		for lrows.Next() {
 			var l rpLore
-			if lrows.Scan(&l.ID, &l.Title, &l.Category, &l.Body, &l.Author, &l.UpdatedAt) == nil {
+			if lrows.Scan(&l.ID, &l.Title, &l.Category, &l.Body, &l.Author, &l.TokenID, &l.UpdatedAt) == nil {
 				lore = append(lore, l)
 			}
 		}
@@ -241,8 +244,8 @@ func rpCreateJournal(c *gin.Context, db *sql.DB) {
 		return
 	}
 	res, err := db.Exec(`
-		INSERT INTO rp_journals (character, author, title, body) VALUES (?, ?, ?, ?)`,
-		in.Character, in.Author, in.Title, in.Body)
+		INSERT INTO rp_journals (character, author, title, body, token_id) VALUES (?, ?, ?, ?, ?)`,
+		in.Character, in.Author, in.Title, in.Body, c.GetInt64("tokenID"))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -264,9 +267,9 @@ func rpCreateScene(c *gin.Context, db *sql.DB) {
 		return
 	}
 	res, err := db.Exec(`
-		INSERT INTO rp_scenes (title, participants, when_text, location, body, author)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		in.Title, in.Participants, in.WhenText, in.Location, in.Body, in.Author)
+		INSERT INTO rp_scenes (title, participants, when_text, location, body, author, token_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		in.Title, in.Participants, in.WhenText, in.Location, in.Body, in.Author, c.GetInt64("tokenID"))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -288,13 +291,16 @@ func rpUpsertLore(c *gin.Context, db *sql.DB) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "title and body required"})
 		return
 	}
+	// Lore is a wiki: anyone may edit an entry, but the member who created
+	// it keeps ownership (token_id is never overwritten on edit) so only
+	// they — or an admin — can delete it.
 	_, err := db.Exec(`
-		INSERT INTO rp_lore (title, category, body, author)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO rp_lore (title, category, body, author, token_id)
+		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(title) DO UPDATE SET
 			category = excluded.category, body = excluded.body,
 			author = excluded.author, updated_at = datetime('now')`,
-		in.Title, in.Category, in.Body, in.Author)
+		in.Title, in.Category, in.Body, in.Author, c.GetInt64("tokenID"))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -493,21 +499,33 @@ Professions: %s`,
 
 // rpDelete removes one entry. kind: profiles | journals | scenes | lore.
 // Profiles are keyed by character name (passed as the id).
+//
+// OWNERSHIP: every kind is author-locked. Only the member who created the
+// entry (token_id) may delete it; admin (tokenID 0) bypasses. Unclaimed
+// rows (token_id 0, written before this rule) stay deletable by anyone.
 func rpDelete(c *gin.Context, db *sql.DB) {
 	kind := c.Param("kind")
 	id := c.Param("id")
+	myID := c.GetInt64("tokenID") // 0 = admin header (requireMemberOrAdmin)
+
+	// denyIfNotOwner returns true when the request was already rejected.
+	denyIfNotOwner := func(owner int64) bool {
+		if owner != 0 && myID != 0 && owner != myID {
+			c.JSON(http.StatusForbidden, gin.H{"error": "this entry belongs to another member"})
+			return true
+		}
+		return false
+	}
+
 	var (
 		q   string
 		err error
 	)
 	switch kind {
 	case "profiles":
-		// Ownership: only the owning member (or admin, tokenID 0) may delete.
 		var owner int64
 		if e := db.QueryRow(`SELECT token_id FROM rp_profiles WHERE character = ?`, id).Scan(&owner); e == nil {
-			myID := c.GetInt64("tokenID")
-			if owner != 0 && myID != 0 && owner != myID {
-				c.JSON(http.StatusForbidden, gin.H{"error": "this profile belongs to another member"})
+			if denyIfNotOwner(owner) {
 				return
 			}
 		}
@@ -521,10 +539,18 @@ func rpDelete(c *gin.Context, db *sql.DB) {
 		}[kind]
 		var n int64
 		n, err = strconv.ParseInt(id, 10, 64)
-		if err == nil {
-			q = `DELETE FROM ` + table + ` WHERE id = ?`
-			_, err = db.Exec(q, n)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "bad id"})
+			return
 		}
+		var owner int64
+		if e := db.QueryRow(`SELECT token_id FROM `+table+` WHERE id = ?`, n).Scan(&owner); e == nil {
+			if denyIfNotOwner(owner) {
+				return
+			}
+		}
+		q = `DELETE FROM ` + table + ` WHERE id = ?`
+		_, err = db.Exec(q, n)
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad kind"})
 		return

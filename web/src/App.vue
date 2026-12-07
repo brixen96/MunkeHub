@@ -2188,7 +2188,7 @@
               <div class="rp-head">
                 <b>{{ j.title }}</b>
                 <span class="bc-when">{{ j.character }}<template v-if="j.author && j.author !== j.character"> · {{ j.author }}</template> · {{ fmtAgo(j.created_at) }}</span>
-                <span class="rp-tools">
+                <span class="rp-tools" v-if="canEditEntry(j)">
                   <button class="star" title="Remove entry" @click="removeRP('journals', j.id)">✕</button>
                 </span>
               </div>
@@ -2225,7 +2225,7 @@
               <div class="rp-head">
                 <b>{{ s.title }}</b>
                 <span class="bc-when">{{ fmtAgo(s.created_at) }}</span>
-                <span class="rp-tools">
+                <span class="rp-tools" v-if="canEditEntry(s)">
                   <button class="star" title="Remove scene" @click="removeRP('scenes', s.id)">✕</button>
                 </span>
               </div>
@@ -2272,7 +2272,7 @@
                 <span class="bc-when">{{ l.author }} · {{ fmtAgo(l.updated_at) }}</span>
                 <span class="rp-tools">
                   <button class="star" title="Edit entry" @click="editLore(l)">✎</button>
-                  <button class="star" title="Remove entry" @click="removeRP('lore', l.id)">✕</button>
+                  <button v-if="canEditEntry(l)" class="star" title="Remove entry" @click="removeRP('lore', l.id)">✕</button>
                 </span>
               </div>
               <p class="rp-text">{{ l.body }}</p>
@@ -4088,6 +4088,12 @@ export default {
       if (!this.rpMe) return false;
       return p.token_id === 0 || p.token_id === this.rpMe.token_id;
     },
+    // Journals / scenes / lore: only the author (or an unclaimed entry) can
+    // be removed. Lore stays wiki-editable by anyone — only delete is locked.
+    canEditEntry(e) {
+      if (!this.rpMe) return false;
+      return !e.token_id || e.token_id === this.rpMe.token_id;
+    },
     // AI writes a COMPLETE profile from the character's game data — shown as
     // a preview the member can read, tweak and accept (they are new to RP).
     async draftProfile() {
@@ -4207,7 +4213,11 @@ export default {
     },
     async removeRP(kind, id) {
       try {
-        await api.rpDelete(kind, id, this.postToken);
+        const r = await api.rpDelete(kind, id, this.postToken);
+        if (!r || r.error || !r.ok) {
+          this.rpError = (r && r.error) || "Remove failed — check your member token.";
+          return;
+        }
         if (kind === "profiles" && this.rpProfile.character === id) this.resetProfile();
         if (kind === "lore" && this.rpLoreEditing && this.rpLore.title === id) this.resetLore();
         await this.loadRP();
