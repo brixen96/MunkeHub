@@ -4,12 +4,12 @@
     <header class="banner">
       <div class="banner-inner">
         <!-- crest: the character you play (falls back to the guild monkey) -->
-        <div class="crest" :class="{ 'crest-char': activeCharRow }"
-             :title="activeCharRow ? fullName(activeCharRow) + ' — you are signed in as this character' : 'Munkeklubben'">
-          <template v-if="activeCharRow">
-            <span class="crest-glyph" :class="classSlug(activeCharRow.class)"
-                  v-html="classGlyph(activeCharRow.class)"></span>
-            <img v-if="avatarSrc(activeCharRow)" class="crest-img" :src="avatarSrc(activeCharRow)"
+        <div class="crest" :class="{ 'crest-char': activeCharForCrest }"
+             :title="activeCharName ? activeCharName + ' — you are signed in as this character' : 'Munkeklubben'">
+          <template v-if="activeCharForCrest">
+            <span class="crest-glyph" :class="classSlug(activeCharForCrest.class)"
+                  v-html="classGlyph(activeCharForCrest.class)"></span>
+            <img v-if="avatarSrc(activeCharForCrest)" class="crest-img" :src="avatarSrc(activeCharForCrest)"
                  alt="" @error="$event.target.style.display = 'none'">
           </template>
           <span v-else>🐒</span>
@@ -22,6 +22,14 @@
             <span v-if="guild">{{ guild.server }}</span>
             <span v-else-if="guildError" class="error">API unreachable</span>
             <span v-else class="muted">…</span>
+          </p>
+          <!-- signed in: say hello so it is unmistakable who you are -->
+          <p v-if="activeCharName" class="hello-line">
+            Hello, <b :style="{ color: activeCharRow ? classColor(activeCharRow) : 'var(--gold-bright)' }">{{ activeCharName }}</b>
+            <span class="hello-sub">— the site is tailored to you</span>
+          </p>
+          <p v-else-if="guestMode" class="hello-line hello-guest">
+            👤 Browsing as guest
           </p>
         </div>
         <div class="global-search">
@@ -94,7 +102,6 @@
 
         <!-- who am I: pick the character you play on the site -->
         <div class="whoami" v-if="myCharacters.length">
-          <span class="whoami-label">Playing as</span>
           <select v-model="identityValue" class="whoami-select"
                   :title="guestMode ? 'Browsing as guest' : (activeCharacter ? 'Your character on this site' : 'Pick the character you play')">
             <option value="">Pick your character…</option>
@@ -2957,6 +2964,22 @@ export default {
       if (this.guestMode || !this.activeCharacter) return null;
       return (this.characters || []).find((c) => c.name === this.activeCharacter) || null;
     },
+    // Display name for the character I play. Falls back to the name from
+    // /rp/me when the roster has not loaded yet, so the greeting and crest
+    // never silently disappear.
+    activeCharName() {
+      if (this.guestMode || !this.activeCharacter) return "";
+      if (this.activeCharRow) return this.fullName(this.activeCharRow);
+      const mine = this.myCharacters.find((c) => c.name === this.activeCharacter);
+      return mine ? this.fullName(mine) : this.activeCharacter;
+    },
+    // The character object used by the crest: roster row, else the /rp/me
+    // entry (which has class/level but no spec icon).
+    activeCharForCrest() {
+      if (this.guestMode || !this.activeCharacter) return null;
+      return this.activeCharRow ||
+        this.myCharacters.find((c) => c.name === this.activeCharacter) || null;
+    },
     // Global header search — one box, every data source we have client-side.
     // Returns grouped results: {items, recipes, npcs, quests, characters}.
     globalResults() {
@@ -5120,8 +5143,9 @@ body {
 .banner-inner {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 0.8rem;
   padding: 1.4rem 1.5rem 1rem;
+  flex-wrap: wrap;
 }
 .crest {
   font-size: 2.6rem;
@@ -5161,8 +5185,32 @@ body {
   height: 100%;
   object-fit: cover;
 }
+/* "Hello, <character>" — unmistakable sign-in confirmation */
+.hello-line {
+  margin: 0.3rem 0 0;
+  font-size: 0.86rem;
+  line-height: 1.3;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hello-line b {
+  font-weight: 700;
+}
+.hello-sub {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+/* the sub-text is the first thing to go when the header gets tight */
+@media (max-width: 1180px) {
+  .hello-sub { display: none; }
+}
+.hello-guest {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
 .download-btn {
-  margin-left: auto;
   align-self: center;
   background: linear-gradient(180deg, #d9b45c, #a8842f);
   border: 1px solid var(--gold);
@@ -5193,7 +5241,9 @@ body {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
 }
 .whoami-label {
   font-size: 0.7rem;
@@ -5212,7 +5262,8 @@ body {
   font-size: 0.82rem;
   font-weight: 600;
   padding: 0.35rem 0.85rem;
-  max-width: 19rem;
+  max-width: 17rem;
+  min-width: 0;
   cursor: pointer;
 }
 .whoami-select:focus {
@@ -5382,8 +5433,8 @@ tr.is-me {
 .global-search {
   margin-left: auto;
   position: relative;
-  flex: 0 1 320px;
-  min-width: 180px;
+  flex: 0 1 200px;
+  min-width: 130px;
 }
 .gs-input {
   width: 100%;
@@ -5585,10 +5636,14 @@ tr.is-me {
 .titles h1 {
   margin: 0;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 2rem;
+  font-size: 1.75rem;
   letter-spacing: 0.06em;
   color: var(--gold-bright);
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.8);
+}
+.titles {
+  min-width: 0;
+  flex: 0 1 auto;
 }
 .guild-line {
   margin: 0.2rem 0 0;

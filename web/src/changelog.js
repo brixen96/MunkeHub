@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.64",
+    date: "2026-12-08",
+    entries: [
+      "The header now greets you by name: 'Hello, Thrakmar Doomhammer' — so you can always tell at a glance which character the site is tailored to.",
+      "Guests see 'Browsing as guest' instead, and the header stays tidy on one line at any width.",
+    ],
+  },
+  {
     version: "0.8.63",
     date: "2026-12-08",
     entries: [
