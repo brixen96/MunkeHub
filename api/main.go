@@ -25,7 +25,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.60"
+const version = "0.8.61"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -155,6 +155,8 @@ func main() {
 		api.GET("/rp", func(c *gin.Context) { rpData(c, db) })
 		// "Who am I": my characters + my profiles (member token required)
 		api.GET("/rp/me", requireToken(db), func(c *gin.Context) { rpMe(c, db) })
+		// Pick the character I play on the site (personalisation key)
+		api.POST("/rp/active", requireToken(db), func(c *gin.Context) { rpSetActive(c, db) })
 		api.POST("/rp/profiles", requireMemberOrAdmin(db), func(c *gin.Context) { rpUpsertProfile(c, db) })
 		// AI full-profile draft from game data (one call, preview before saving)
 		api.POST("/rp/profiles/draft", requireMemberOrAdmin(db), func(c *gin.Context) { rpProfileDraft(c, db) })
@@ -503,6 +505,8 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE rp_journals ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE rp_scenes ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE rp_lore ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0`,
+		// 0.8.61: "who am I" — the character this member plays on the site
+		`ALTER TABLE tokens ADD COLUMN active_character TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(alter); err != nil &&
 			!strings.Contains(err.Error(), "duplicate column") {

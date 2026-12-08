@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.61",
+    date: "2026-12-08",
+    entries: [
+      "The site now knows who you are: pick your character once in the header ('Playing as…') and it follows you everywhere — quest helper, bags, the AI coach and your posts all default to that character.",
+      "Your character is highlighted in the guild roster with a 'you' badge, so you can always spot yourself.",
+      "Your choice is saved on the server, so it follows you to any browser or PC — no need to pick again.",
+    ],
+  },
+  {
     version: "0.8.60",
     date: "2026-12-08",
     entries: [

@@ -228,7 +228,58 @@ func rpMe(c *gin.Context, db *sql.DB) {
 		}
 		prows.Close()
 	}
-	c.JSON(http.StatusOK, gin.H{"token_id": myID, "characters": chars, "profiles": profiles})
+	// The character this member plays on the site ("who am I"). Empty until
+	// they pick one; the website falls back to their highest-level character.
+	var active string
+	_ = db.QueryRow(`SELECT active_character FROM tokens WHERE id = ?`, myID).Scan(&active)
+	c.JSON(http.StatusOK, gin.H{
+		"token_id":         myID,
+		"characters":       chars,
+		"profiles":         profiles,
+		"active_character": active,
+	})
+}
+
+// rpSetActive handles POST /rp/active {character} — remember which character
+// this member plays on the site. Personalisation (quest helper, bags, coach,
+// roster highlight) all key off this one choice.
+//
+// The character must belong to the member's token, so nobody can claim
+// someone else's character as their identity.
+func rpSetActive(c *gin.Context, db *sql.DB) {
+	myID := c.GetInt64("tokenID")
+	if myID == 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "member token required"})
+		return
+	}
+	var in struct {
+		Character string `json:"character"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	in.Character = strings.TrimSpace(in.Character)
+	if in.Character == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "character required"})
+		return
+	}
+	// Ownership check: the character must be synced under this token.
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM characters WHERE name = ? AND token_id = ?`,
+		in.Character, myID).Scan(&n); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if n == 0 {
+		c.JSON(http.StatusForbidden, gin.H{"error": "that character is not yours — sync it in game first (/reload)"})
+		return
+	}
+	if _, err := db.Exec(`UPDATE tokens SET active_character = ? WHERE id = ?`, in.Character, myID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "active_character": in.Character})
 }
 
 // rpCreateJournal posts one in-character journal entry.

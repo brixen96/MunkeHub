@@ -26,7 +26,7 @@ export async function probeHelperToken() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.60";
+export const WEB_VERSION = "0.8.61";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -144,6 +144,13 @@ export const api = {
   // "Who am I": my characters + my profiles (member token required).
   rpMe: (token) =>
     fetch("/api/v1/rp/me", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
+  // Pick the character I play on the site (personalisation key).
+  rpSetActive: (character, token) =>
+    fetch("/api/v1/rp/active", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ character }),
+    }).then((r) => r.json()),
   // AI full-profile draft from the character's game data (preview before save).
   rpProfileDraft: (character, token) =>
     fetch("/api/v1/rp/profiles/draft", {

@@ -81,6 +81,18 @@
         >
           📖 Setup Guide
         </button>
+
+        <!-- who am I: pick the character you play on the site -->
+        <div class="whoami" v-if="myCharacters.length">
+          <span class="whoami-label">Playing as</span>
+          <select v-model="activeCharacter" class="whoami-select" @change="setActiveCharacter()"
+                  :title="activeCharacter ? 'Your character on this site' : 'Pick the character you play'">
+            <option value="">Pick your character…</option>
+            <option v-for="c in myCharacters" :key="c.name + c.realm" :value="c.name">
+              {{ fullName(c) }} · {{ c.level }} {{ c.class }}
+            </option>
+          </select>
+        </div>
       </div>
       <nav class="tabs">
         <button :class="{ active: tab === 'roster' }" @click="tab = 'roster'">
@@ -215,7 +227,7 @@
             </thead>
             <tbody>
               <template v-for="c in rosterRows" :key="c.id">
-                <tr class="clickable" @click="toggleRow(c.id)">
+                <tr class="clickable" :class="{ 'is-me': c.name === activeCharacter }" @click="toggleRow(c.id)">
                   <td data-label="Character">
                     <span class="chevron" :class="{ open: openRow === c.id }">▸</span>
                     <span class="avatar" :class="[classSlug(c.class), { online: isOnline(c.name) }]">
@@ -226,6 +238,7 @@
                     <span class="char-name" :class="classSlug(c.class)">
                       <span class="online-dot" :class="{ on: isOnline(c.name) }"
                             :title="isOnline(c.name) ? 'In game now' : 'Offline'">●</span>{{ fullName(c) }}
+                      <span v-if="c.name === activeCharacter" class="me-badge" title="This is you">you</span>
                     </span>
                     <span class="realm">{{ c.realm }}</span>
                   </td>
@@ -2779,6 +2792,11 @@ export default {
       newBody: "",
       postToken: localStorage.getItem("munkehub_token") || "",
       tokenSource: localStorage.getItem("munkehub_token") ? "saved" : "", // "" | "saved" | "helper"
+      // --- who am I (site-wide identity) ---
+      // The character this member plays. Stored on the token server-side and
+      // mirrored in localStorage so the UI is instant on reload.
+      activeCharacter: localStorage.getItem("munkehub_active_char") || "",
+      activeSaving: false,
       posting: false,
       postError: "",
       postOk: false,
@@ -2854,6 +2872,16 @@ export default {
         return this.rpMe.characters;
       }
       return this.characters || [];
+    },
+    // My characters, for the header identity picker. Empty until the token
+    // resolves — the picker simply hides for visitors without a token.
+    myCharacters() {
+      return (this.rpMe && this.rpMe.characters) || [];
+    },
+    // The full roster row for the character I play (for the roster highlight).
+    activeCharRow() {
+      if (!this.activeCharacter) return null;
+      return (this.characters || []).find((c) => c.name === this.activeCharacter) || null;
     },
     // Global header search — one box, every data source we have client-side.
     // Returns grouped results: {items, recipes, npcs, quests, characters}.
@@ -3300,7 +3328,8 @@ export default {
       if (id === "money" && !this.ahFlips.length && !this.ahSnipes.length) this.loadMoney();
       if (id === "farm" && !this.ahFarm.length) this.loadFarm();
       if (id === "bags" && !this.ahBags) {
-        this.ahBagsName = this.ahBagsName || (this.characters[0] && this.characters[0].name) || "";
+        this.ahBagsName = this.ahBagsName || this.activeCharacter ||
+          (this.characters[0] && this.characters[0].name) || "";
         this.loadBags();
       }
       if (id === "watch") this.loadWatch();
@@ -3908,6 +3937,10 @@ export default {
     },
     // --- Quest Helper ------------------------------------------------------
     async loadQuests() {
+      // Follow the site-wide identity: the character I play is the default.
+      if (!this.questName && this.activeCharacter) {
+        this.questName = this.activeCharacter;
+      }
       if (!this.questName && this.characters && this.characters.length) {
         this.questName = this.characters[0].name;
       }
@@ -4138,6 +4171,16 @@ export default {
         const me = await api.rpMe(this.postToken);
         if (me && !me.error) {
           this.rpMe = me;
+          // Restore the character I play. Server value wins (it follows me
+          // across browsers); localStorage is only a fast first paint.
+          if (me.active_character) {
+            this.activeCharacter = me.active_character;
+            localStorage.setItem("munkehub_active_char", me.active_character);
+          } else if (this.activeCharacter && me.characters &&
+                     me.characters.some((c) => c.name === this.activeCharacter)) {
+            // Picked on this browser before the server knew — push it up.
+            this.setActiveCharacter();
+          }
           if (!this.rsvpName && me.characters && me.characters.length) {
             this.rsvpName = me.characters[0].name;
             localStorage.setItem("munkehub_rsvp_name", this.rsvpName);
@@ -4152,6 +4195,29 @@ export default {
         }
       } catch {
         this.rpMe = null;
+      }
+    },
+    // Save the character I play. This is the site-wide identity: quest helper,
+    // bags, the AI coach and the roster highlight all follow it.
+    async setActiveCharacter() {
+      if (!this.postToken || !this.activeCharacter) return;
+      this.activeSaving = true;
+      localStorage.setItem("munkehub_active_char", this.activeCharacter);
+      // Keep the other pickers in sync so the site feels like one identity.
+      this.rsvpName = this.activeCharacter;
+      localStorage.setItem("munkehub_rsvp_name", this.activeCharacter);
+      this.questName = this.activeCharacter;
+      this.ahBagsName = this.activeCharacter;
+      this.coachCharacter = this.activeCharacter;
+      try {
+        const r = await api.rpSetActive(this.activeCharacter, this.postToken);
+        if (r && r.error) {
+          this.rpError = r.error;
+        }
+      } catch {
+        // Offline: the localStorage copy still applies on this browser.
+      } finally {
+        this.activeSaving = false;
       }
     },
     // Edit/delete buttons only on my own (or unclaimed) profiles.
@@ -4174,7 +4240,9 @@ export default {
         return;
       }
       if (!this.coachCharacter) {
-        const mine = this.profileChars[0];
+        const mine = this.activeCharacter
+          ? this.profileChars.find((c) => c.name === this.activeCharacter)
+          : this.profileChars[0];
         this.coachCharacter = mine ? mine.name : "";
       }
       if (!this.coachCharacter) return;
@@ -4978,6 +5046,60 @@ body {
 .download-btn.big {
   font-size: 1.1rem;
   padding: 0.8rem 1.8rem;
+}
+
+/* ---------------- who am I (header identity picker) ---------------- */
+.whoami {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex: none;
+}
+.whoami-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.whoami-select {
+  background: #14131a;
+  border: 1px solid var(--gold);
+  border-radius: 999px;
+  color: var(--gold-bright);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.35rem 0.85rem;
+  max-width: 15rem;
+  cursor: pointer;
+}
+.whoami-select:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(200, 164, 77, 0.35);
+}
+.whoami-select option {
+  background: #14131a;
+  color: var(--ink);
+}
+/* roster: highlight the row of the character I play */
+tr.is-me {
+  background: rgba(200, 164, 77, 0.09);
+  box-shadow: inset 3px 0 0 var(--gold);
+}
+.me-badge {
+  margin-left: 0.4rem;
+  background: rgba(200, 164, 77, 0.18);
+  border: 1px solid var(--gold);
+  border-radius: 999px;
+  color: var(--gold-bright);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 0.02rem 0.4rem;
+  text-transform: uppercase;
+  vertical-align: middle;
 }
 
 /* ---------------- global header search ---------------- */
@@ -7693,9 +7815,12 @@ footer {
 
 /* ---------------- mobile ---------------- */
 @media (max-width: 640px) {
-  .banner-inner { padding: 1rem; }
+  .banner-inner { padding: 1rem; flex-wrap: wrap; }
   .titles h1 { font-size: 1.5rem; }
   .crest { font-size: 2rem; }
+  /* identity picker drops to its own line on phones */
+  .whoami { order: 10; width: 100%; }
+  .whoami-select { flex: 1; max-width: none; }
 
   /* table → stacked cards */
   .roster thead { display: none; }
