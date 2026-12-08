@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.63",
+    date: "2026-12-08",
+    entries: [
+      "The monkey in the header is now your character's avatar — one glance and you know exactly who you are signed in as. Hover it to see the name.",
+      "Guests still see the guild monkey, so it is always obvious when the site is not personalised.",
+    ],
+  },
+  {
     version: "0.8.62",
     date: "2026-12-08",
     entries: [

@@ -3,7 +3,17 @@
     <!-- ================= HEADER ================= -->
     <header class="banner">
       <div class="banner-inner">
-        <div class="crest">🐒</div>
+        <!-- crest: the character you play (falls back to the guild monkey) -->
+        <div class="crest" :class="{ 'crest-char': activeCharRow }"
+             :title="activeCharRow ? fullName(activeCharRow) + ' — you are signed in as this character' : 'Munkeklubben'">
+          <template v-if="activeCharRow">
+            <span class="crest-glyph" :class="classSlug(activeCharRow.class)"
+                  v-html="classGlyph(activeCharRow.class)"></span>
+            <img v-if="avatarSrc(activeCharRow)" class="crest-img" :src="avatarSrc(activeCharRow)"
+                 alt="" @error="$event.target.style.display = 'none'">
+          </template>
+          <span v-else>🐒</span>
+        </div>
         <div class="titles">
           <h1>MunkeHub</h1>
           <p class="guild-line">
@@ -5117,6 +5127,40 @@ body {
   font-size: 2.6rem;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.6));
 }
+/* signed in: the crest becomes the character's avatar */
+.crest-char {
+  position: relative;
+  width: 3.1rem;
+  height: 3.1rem;
+  flex: none;
+  border-radius: 50%;
+  background: #0e0d12;
+  border: 2px solid var(--gold);
+  box-shadow: 0 0 0 3px rgba(200, 164, 77, 0.16), 0 2px 8px rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 1.5rem;
+}
+.crest-char .crest-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+.crest-char .crest-glyph svg {
+  width: 1.7rem;
+  height: 1.7rem;
+}
+.crest-char .crest-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .download-btn {
   margin-left: auto;
   align-self: center;
@@ -5168,7 +5212,7 @@ body {
   font-size: 0.82rem;
   font-weight: 600;
   padding: 0.35rem 0.85rem;
-  max-width: 15rem;
+  max-width: 19rem;
   cursor: pointer;
 }
 .whoami-select:focus {
@@ -8050,6 +8094,8 @@ footer {
   .banner-inner { padding: 1rem; flex-wrap: wrap; }
   .titles h1 { font-size: 1.5rem; }
   .crest { font-size: 2rem; }
+  .crest-char { width: 2.4rem; height: 2.4rem; font-size: 1.2rem; }
+  .crest-char .crest-glyph svg { width: 1.3rem; height: 1.3rem; }
   /* identity picker drops to its own line on phones */
   .whoami { order: 10; width: 100%; }
   .whoami-select { flex: 1; max-width: none; }
