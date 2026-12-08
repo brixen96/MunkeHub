@@ -85,12 +85,13 @@
         <!-- who am I: pick the character you play on the site -->
         <div class="whoami" v-if="myCharacters.length">
           <span class="whoami-label">Playing as</span>
-          <select v-model="activeCharacter" class="whoami-select" @change="setActiveCharacter()"
-                  :title="activeCharacter ? 'Your character on this site' : 'Pick the character you play'">
+          <select v-model="identityValue" class="whoami-select"
+                  :title="guestMode ? 'Browsing as guest' : (activeCharacter ? 'Your character on this site' : 'Pick the character you play')">
             <option value="">Pick your character…</option>
             <option v-for="c in myCharacters" :key="c.name + c.realm" :value="c.name">
               {{ fullName(c) }} · {{ c.level }} {{ c.class }}
             </option>
+            <option value="__guest__">👤 Guest — just browsing</option>
           </select>
         </div>
       </div>
@@ -127,6 +128,49 @@
         </button>
       </nav>
     </header>
+
+    <!-- ================= WHO ARE YOU? (first visit) ================= -->
+    <div v-if="identityPrompt" class="id-overlay" @click.self="chooseGuest()">
+      <div class="id-modal" role="dialog" aria-modal="true" aria-labelledby="id-title">
+        <div class="id-crest">🐒</div>
+        <h2 id="id-title" class="id-title">Welcome to MunkeHub</h2>
+        <p class="id-sub">
+          Which character do you play? Pick one and the whole site tailors itself
+          to you — your quests, your bags, your roleplay coach and your spot in the roster.
+        </p>
+
+        <div class="id-chars">
+          <button v-for="c in myCharacters" :key="c.name + c.realm"
+                  class="id-char" @click="chooseIdentity(c.name)">
+            <span class="id-char-avatar" :class="classSlug(c.class)">
+              <img v-if="avatarSrc(c)" :src="avatarSrc(c)" alt=""
+                   loading="lazy" @error="$event.target.style.display = 'none'">
+              <span v-else v-html="classGlyph(c.class)"></span>
+            </span>
+            <span class="id-char-text">
+              <b :style="{ color: classColor(c) }">{{ fullName(c) }}</b>
+              <span class="id-char-meta">{{ c.level }} {{ c.race }} {{ c.class }}<template v-if="c.realm"> · {{ c.realm }}</template></span>
+            </span>
+            <span class="id-char-go">→</span>
+          </button>
+        </div>
+
+        <p v-if="!myCharacters.length" class="muted small">
+          No characters synced yet — run the helper or <code>/reload</code> in game,
+          then refresh this page.
+        </p>
+
+        <div class="id-foot">
+          <button class="id-guest" @click="chooseGuest()">
+            👤 Just browsing — continue as guest
+          </button>
+          <p class="muted small id-note">
+            You can change this any time from the header. Guests see the whole site,
+            just without personalisation.
+          </p>
+        </div>
+      </div>
+    </div>
 
     <main>
       <!-- ================= ROSTER ================= -->
@@ -227,7 +271,7 @@
             </thead>
             <tbody>
               <template v-for="c in rosterRows" :key="c.id">
-                <tr class="clickable" :class="{ 'is-me': c.name === activeCharacter }" @click="toggleRow(c.id)">
+                <tr class="clickable" :class="{ 'is-me': !guestMode && c.name === activeCharacter }" @click="toggleRow(c.id)">
                   <td data-label="Character">
                     <span class="chevron" :class="{ open: openRow === c.id }">▸</span>
                     <span class="avatar" :class="[classSlug(c.class), { online: isOnline(c.name) }]">
@@ -238,7 +282,7 @@
                     <span class="char-name" :class="classSlug(c.class)">
                       <span class="online-dot" :class="{ on: isOnline(c.name) }"
                             :title="isOnline(c.name) ? 'In game now' : 'Offline'">●</span>{{ fullName(c) }}
-                      <span v-if="c.name === activeCharacter" class="me-badge" title="This is you">you</span>
+                      <span v-if="!guestMode && c.name === activeCharacter" class="me-badge" title="This is you">you</span>
                     </span>
                     <span class="realm">{{ c.realm }}</span>
                   </td>
@@ -2796,6 +2840,11 @@ export default {
       // The character this member plays. Stored on the token server-side and
       // mirrored in localStorage so the UI is instant on reload.
       activeCharacter: localStorage.getItem("munkehub_active_char") || "",
+      // Guest = "just browsing": no character, no personalisation, no prompt.
+      // Per-browser only (localStorage) — a guest choice should not follow you.
+      guestMode: localStorage.getItem("munkehub_guest") === "1",
+      // First-visit modal: shown once until a character or Guest is chosen.
+      identityPrompt: false,
       activeSaving: false,
       posting: false,
       postError: "",
@@ -2878,9 +2927,24 @@ export default {
     myCharacters() {
       return (this.rpMe && this.rpMe.characters) || [];
     },
+    // Header picker value: "__guest__" when browsing as a guest, otherwise the
+    // chosen character name. Setting it routes to the right handler.
+    identityValue: {
+      get() {
+        return this.guestMode ? "__guest__" : this.activeCharacter;
+      },
+      set(v) {
+        if (v === "__guest__") {
+          this.chooseGuest();
+        } else if (v) {
+          this.chooseIdentity(v);
+        }
+      },
+    },
     // The full roster row for the character I play (for the roster highlight).
+    // Guests have no identity, so nothing is highlighted.
     activeCharRow() {
-      if (!this.activeCharacter) return null;
+      if (this.guestMode || !this.activeCharacter) return null;
       return (this.characters || []).find((c) => c.name === this.activeCharacter) || null;
     },
     // Global header search — one box, every data source we have client-side.
@@ -3328,7 +3392,8 @@ export default {
       if (id === "money" && !this.ahFlips.length && !this.ahSnipes.length) this.loadMoney();
       if (id === "farm" && !this.ahFarm.length) this.loadFarm();
       if (id === "bags" && !this.ahBags) {
-        this.ahBagsName = this.ahBagsName || this.activeCharacter ||
+        this.ahBagsName = this.ahBagsName ||
+          (!this.guestMode && this.activeCharacter) ||
           (this.characters[0] && this.characters[0].name) || "";
         this.loadBags();
       }
@@ -3938,7 +4003,7 @@ export default {
     // --- Quest Helper ------------------------------------------------------
     async loadQuests() {
       // Follow the site-wide identity: the character I play is the default.
-      if (!this.questName && this.activeCharacter) {
+      if (!this.questName && !this.guestMode && this.activeCharacter) {
         this.questName = this.activeCharacter;
       }
       if (!this.questName && this.characters && this.characters.length) {
@@ -4171,9 +4236,14 @@ export default {
         const me = await api.rpMe(this.postToken);
         if (me && !me.error) {
           this.rpMe = me;
-          // Restore the character I play. Server value wins (it follows me
-          // across browsers); localStorage is only a fast first paint.
-          if (me.active_character) {
+          // Restore the character I play.
+          // Priority: an explicit guest choice on THIS browser wins (it is a
+          // per-browser decision), then the server value (follows you across
+          // browsers), then a local pick not yet pushed to the server.
+          if (this.guestMode) {
+            // Stay a guest — do not let the server value override it.
+            this.activeCharacter = "";
+          } else if (me.active_character) {
             this.activeCharacter = me.active_character;
             localStorage.setItem("munkehub_active_char", me.active_character);
           } else if (this.activeCharacter && me.characters &&
@@ -4190,12 +4260,38 @@ export default {
           if (!this.rpProfile.character && me.characters && me.characters.length) {
             this.rpProfile.character = me.characters[0].name;
           }
+          this.maybePromptIdentity();
         } else {
           this.rpMe = null;
         }
       } catch {
         this.rpMe = null;
       }
+    },
+    // Show the "who are you?" modal on first visit — but only when there is
+    // actually something to choose and no choice has been made yet.
+    maybePromptIdentity() {
+      if (!this.postToken) return; // no token = nothing to personalise
+      if (this.activeCharacter || this.guestMode) return; // already decided
+      if (!this.myCharacters.length) return; // nothing synced yet
+      this.identityPrompt = true;
+    },
+    // Pick the character I play (from the modal or the header picker).
+    async chooseIdentity(name) {
+      if (!name) return;
+      this.guestMode = false;
+      localStorage.removeItem("munkehub_guest");
+      this.activeCharacter = name;
+      this.identityPrompt = false;
+      await this.setActiveCharacter();
+    },
+    // "Just browsing" — no personalisation, no prompt, no server write.
+    chooseGuest() {
+      this.guestMode = true;
+      this.activeCharacter = "";
+      this.identityPrompt = false;
+      localStorage.setItem("munkehub_guest", "1");
+      localStorage.removeItem("munkehub_active_char");
     },
     // Save the character I play. This is the site-wide identity: quest helper,
     // bags, the AI coach and the roster highlight all follow it.
@@ -4240,7 +4336,7 @@ export default {
         return;
       }
       if (!this.coachCharacter) {
-        const mine = this.activeCharacter
+        const mine = (!this.guestMode && this.activeCharacter)
           ? this.profileChars.find((c) => c.name === this.activeCharacter)
           : this.profileChars[0];
         this.coachCharacter = mine ? mine.name : "";
@@ -5100,6 +5196,142 @@ tr.is-me {
   padding: 0.02rem 0.4rem;
   text-transform: uppercase;
   vertical-align: middle;
+}
+
+/* ---------------- who are you? (first-visit modal) ---------------- */
+.id-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(8, 7, 11, 0.82);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.2rem;
+  overflow-y: auto;
+}
+.id-modal {
+  width: 100%;
+  max-width: 30rem;
+  background: linear-gradient(180deg, #23212b 0%, #17161d 100%);
+  border: 1px solid var(--gold);
+  border-radius: 12px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
+  padding: 1.6rem 1.5rem 1.3rem;
+  text-align: center;
+}
+.id-crest {
+  font-size: 2.4rem;
+  line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.6));
+}
+.id-title {
+  margin: 0.5rem 0 0.35rem;
+  font-size: 1.35rem;
+  color: var(--gold-bright);
+}
+.id-sub {
+  margin: 0 0 1.1rem;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.id-chars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 46vh;
+  overflow-y: auto;
+  margin-bottom: 0.9rem;
+}
+.id-char {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, transform 0.12s;
+}
+.id-char:hover {
+  border-color: var(--gold);
+  background: rgba(200, 164, 77, 0.1);
+  transform: translateX(2px);
+}
+.id-char-avatar {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: #0e0d12;
+  border: 1px solid var(--edge);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.id-char-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.id-char-avatar svg {
+  width: 22px;
+  height: 22px;
+}
+.id-char-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.id-char-text b {
+  font-size: 0.95rem;
+}
+.id-char-meta {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+.id-char-go {
+  margin-left: auto;
+  color: var(--gold-bright);
+  font-size: 1.1rem;
+  opacity: 0.6;
+}
+.id-char:hover .id-char-go {
+  opacity: 1;
+}
+.id-foot {
+  border-top: 1px solid var(--edge);
+  padding-top: 0.9rem;
+}
+.id-guest {
+  width: 100%;
+  background: transparent;
+  border: 1px dashed var(--edge);
+  border-radius: 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.86rem;
+  padding: 0.55rem 0.8rem;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.id-guest:hover {
+  border-color: var(--gold);
+  color: var(--gold-bright);
+  background: rgba(200, 164, 77, 0.08);
+}
+.id-note {
+  margin: 0.6rem 0 0;
+  line-height: 1.45;
 }
 
 /* ---------------- global header search ---------------- */

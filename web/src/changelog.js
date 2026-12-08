@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.62",
+    date: "2026-12-08",
+    entries: [
+      "First visit now asks who you are: a welcome pop-up lists your characters — pick one and the whole site tailors itself to you.",
+      "Not in the mood to pick? Choose 'Just browsing' and use the site as a guest — everything is readable, just not personalised.",
+      "You can switch between your characters and Guest any time from the 'Playing as…' picker in the header.",
+    ],
+  },
+  {
     version: "0.8.61",
     date: "2026-12-08",
     entries: [
