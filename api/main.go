@@ -25,11 +25,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.59"
+const version = "0.8.60"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.8.1"
+const helperVersion = "0.8.2"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -163,6 +163,11 @@ func main() {
 		api.POST("/rp/lore", requireMemberOrAdmin(db), func(c *gin.Context) { rpUpsertLore(c, db) })
 		// AI field suggestions (DeepSeek V4 Flash) — one uncached call per press
 		api.POST("/rp/suggest", requireMemberOrAdmin(db), func(c *gin.Context) { rpSuggest(c, db) })
+		// RP chat log: helper uploads the member's own in-game chat lines
+		// (private per token, pruned after 30 min) + the AI RP coach.
+		api.POST("/rp/chatlog", requireToken(db), func(c *gin.Context) { rpChatLogPost(c, db) })
+		api.GET("/rp/chatlog", requireToken(db), func(c *gin.Context) { rpChatLogGet(c, db) })
+		api.POST("/rp/coach", requireMemberOrAdmin(db), func(c *gin.Context) { rpCoach(c, db) })
 		api.DELETE("/rp/:kind/:id", requireMemberOrAdmin(db), func(c *gin.Context) { rpDelete(c, db) })
 
 		// Weekly AI digest preview (auto-posts on Sundays via the poller)
@@ -460,7 +465,20 @@ func migrate(db *sql.DB) error {
 			author     TEXT NOT NULL DEFAULT '',
 			token_id   INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-		);`)
+		);
+		-- RP chat log: the helper tails Logs/WoWChatLog.txt and uploads new
+		-- lines. Private per member (token_id), pruned after 30 minutes.
+		CREATE TABLE IF NOT EXISTS rp_chatlog (
+			id        INTEGER PRIMARY KEY AUTOINCREMENT,
+			character TEXT NOT NULL DEFAULT '',
+			channel   TEXT NOT NULL DEFAULT '',
+			speaker   TEXT NOT NULL DEFAULT '',
+			body      TEXT NOT NULL,
+			token_id  INTEGER NOT NULL DEFAULT 0,
+			at        TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE INDEX IF NOT EXISTS idx_chatlog_token ON rp_chatlog (token_id, id DESC);
+		CREATE INDEX IF NOT EXISTS idx_chatlog_at ON rp_chatlog (at);`)
 	if err != nil {
 		return err
 	}

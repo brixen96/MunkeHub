@@ -87,6 +87,7 @@ building on them (`/dump FunctionName`).
 | Group/raid members + roles | `GetNumGroupMembers`, `UnitGroupRolesAssigned` | "Who's in the raid right now" |
 | Friends list | `GetNumFriends`, `GetFriendInfo` | Alt tracking (if friends are alts) |
 | Chat messages (guild/officer) | `CHAT_MSG_GUILD` etc. | ⚠️ RP server — chat logs are sensitive; only with clear consent, maybe just keyword highlights ("raid tonight") |
+| **Chat log file** | `LoggingChat(true)` → `Logs/WoWChatLog.txt` | ✅ **AI RP coach (v0.8.60)** — helper tails the file, uploads say/yell/emote/party/raid/guild/whisper. Private per member, 30-min TTL. Officer chat excluded. |
 
 ## 📡 Communication (addon messages — already used for relay)
 
@@ -118,6 +119,37 @@ building on them (`/dump FunctionName`).
 | Addon does HTTP directly | WoW blocks all network calls from Lua |
 | Data while game is closed | Addon only runs inside the client |
 | Other players' private data | Only what the API exposes to your client |
+
+---
+
+## 🤖 AI RP coach pipeline (v0.8.60)
+
+```
+WoW client ──LoggingChat(true)──> Logs/WoWChatLog.txt
+                                        │ tail (5s poll, byte offset)
+                                        ▼
+                              helper.exe ──POST /rp/chatlog──> API (SQLite, 30-min TTL)
+                                                                      │
+Roleplay page ──POST /rp/coach {character, question}──────────────────┤
+                                                                      ▼
+                                                          OpenRouter (DeepSeek v4-flash)
+                                                                      │
+                              {reply, suggestions[], tip} <───────────┘
+```
+
+**Channels captured:** say, yell, emote, party, raid, guild, whisper.
+**Excluded:** officer, trade, general, system messages.
+
+**Privacy rules:**
+- Lines are stored per `token_id` — only the member who uploaded them can read them.
+- Pruned after 30 minutes on every upload; hard cap 300 lines per member.
+- `/mh chatlog` in game turns logging off (and the addon stops re-enabling it).
+- The coach only ever sees the requesting member's own lines.
+
+**⚠️ Verify in game:** WoW may buffer the chat log and flush it on `/reload` or
+logout rather than writing every line live. The tailer handles both (it reads
+whatever has appeared), but run the helper with `-debug` and watch the
+`chatlog: file N bytes` lines to see how live it actually is.
 | Real-time push to website | Chain is: game → SavedVariables (on reload/logout) → helper → API |
 | Reading *their* SavedVariables | Each player's file is on their own PC — only their helper can read it |
 

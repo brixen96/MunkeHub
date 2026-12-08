@@ -26,6 +26,7 @@ local defaults = {
     snipeAt = 0,     -- last snipe poll (time())
     snipeWanted = {}, -- item ids to snipe (helper injects while WoW is closed)
     ahOpen = false,  -- is the in-game AH window open right now? (helper reads)
+    chatlog = true,  -- keep WoW chat logging on (helper tails it for the AI RP coach)
 }
 
 local function Print(msg)
@@ -1056,6 +1057,12 @@ core:SetScript("OnEvent", function(self, event, ...)
                 end
             end)
         end
+        -- Chat logging: WoW writes Logs/WoWChatLog.txt live while this is on.
+        -- The helper tails that file so the website's AI RP coach can see
+        -- what is being said in game. /mh chatlog toggles it off.
+        if LoggingChat and MunkeHubDB and MunkeHubDB.chatlog ~= false then
+            LoggingChat(true)
+        end
         -- played time is async: ask for it, TIME_PLAYED_MSG fills it in
         if RequestTimePlayed then RequestTimePlayed() end
         -- announce ourselves to the guild shortly after loading, then periodically
@@ -1091,6 +1098,7 @@ local function ShowHelp()
     print("  |cffffffff/munkehub ah|r                open the auction house scan window")
     print("  |cffffffff/munkehub scan|r              scan the auction house now")
     print("  |cffffffff/munkehub snipe|r             poll watched items now (AH must be open)")
+    print("  |cffffffff/munkehub chatlog|r           turn chat logging on/off (AI RP coach)")
 end
 
 -- Full pipeline report: every stage between "I pressed a button" and
@@ -1176,6 +1184,13 @@ SlashCmdList["MUNKEHUB"] = function(msg)
     elseif cmd == "snipe" then
         PollSnipe()
         Print("sniper: polling wanted items (needs the AH window open).")
+    elseif cmd == "chatlog" then
+        -- toggle chat logging (the helper tails the log for the AI RP coach)
+        local on = not (MunkeHubDB and MunkeHubDB.chatlog == false)
+        if MunkeHubDB then MunkeHubDB.chatlog = not on end
+        if LoggingChat then LoggingChat(not on) end
+        Print("chat logging " .. (on and "|cffff2020OFF|r" or "|cff00ff96ON|r") ..
+            " — the helper uploads your recent chat so the website AI coach can help you RP.")
     elseif cmd == "status" then
         PrintStatus()
         local relay = MunkeHubDB and MunkeHubDB.relayJSON or ""

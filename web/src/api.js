@@ -26,7 +26,7 @@ export async function probeHelperToken() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.59";
+export const WEB_VERSION = "0.8.60";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -183,6 +183,18 @@ export const api = {
   // AI field suggestion (DeepSeek V4 Flash) — one call per button press.
   rpSuggest: (data, token) =>
     fetch("/api/v1/rp/suggest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  // RP chat log: my own recent in-game chat lines (private, 30-min window).
+  rpChatlog: (character, token) =>
+    fetch(`/api/v1/rp/chatlog?character=${encodeURIComponent(character || "")}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json()),
+  // AI RP coach: reads my profile + recent chat, suggests what to say next.
+  rpCoach: (data, token) =>
+    fetch("/api/v1/rp/coach", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(data),

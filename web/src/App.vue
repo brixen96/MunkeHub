@@ -2035,6 +2035,9 @@
               <button class="chip" :class="{ active: rpTab === 'lore' }" @click="rpTab = 'lore'">
                 Lore<span v-if="rp && rp.lore.length"> ({{ rp.lore.length }})</span>
               </button>
+              <button class="chip" :class="{ active: rpTab === 'coach' }" @click="rpTab = 'coach'; loadChatlog()">
+                🤖 AI Coach
+              </button>
             </div>
             <select v-model="rsvpName" class="ah-select" title="Your name — posts are attributed to this player">
               <option value="">Your name…</option>
@@ -2240,7 +2243,7 @@
           </template>
 
           <!-- lore wiki -->
-          <template v-else>
+          <template v-else-if="rpTab === 'lore'">
             <details class="post-box">
               <summary>{{ rpLoreEditing ? 'Edit lore entry' : 'Add a lore entry' }}</summary>
               <form @submit.prevent="saveLore" class="board-form rp-form">
@@ -2276,6 +2279,67 @@
                 </span>
               </div>
               <p class="rp-text">{{ l.body }}</p>
+            </div>
+          </template>
+
+          <!-- AI RP coach -->
+          <template v-else>
+            <div class="coach-wrap">
+              <div class="coach-head">
+                <div>
+                  <b>🤖 AI Roleplay Coach</b>
+                  <p class="muted small">
+                    Stuck on what to say? Ask the coach. It reads your character profile
+                    and your recent in-game chat (say, yell, emote, party, raid, guild, whisper)
+                    and suggests lines you can paste into the game.
+                  </p>
+                </div>
+                <select v-model="coachCharacter" class="ah-select" @change="loadChatlog()">
+                  <option value="">Character…</option>
+                  <option v-for="c in profileChars" :key="c.name + c.realm" :value="c.name">{{ fullName(c) }}</option>
+                </select>
+              </div>
+
+              <p v-if="!postToken" class="muted small">
+                ✎ The coach needs your member token — set it once on the Announcements tab.
+              </p>
+
+              <details class="coach-log" v-if="chatlogLines.length">
+                <summary>👁 What the coach can see ({{ chatlogLines.length }} recent lines)</summary>
+                <div class="coach-lines">
+                  <div v-for="(l, i) in chatlogLines" :key="i" class="coach-line">
+                    <span class="coach-ch">{{ l.channel }}</span>
+                    <b>{{ l.speaker }}</b>
+                    <span>{{ l.body }}</span>
+                  </div>
+                </div>
+              </details>
+              <p v-else-if="coachCharacter" class="muted small">
+                No recent chat yet — the helper uploads it while you play (needs chat logging on: <code>/mh chatlog</code>).
+              </p>
+
+              <form class="coach-form" @submit.prevent="askCoach">
+                <textarea v-model="coachQuestion" rows="3"
+                          placeholder="e.g. A stranger just insulted my honour in the tavern — what do I say?"
+                          :disabled="coachLoading"></textarea>
+                <button type="submit" :disabled="coachLoading || !coachQuestion.trim()">
+                  {{ coachLoading ? 'Thinking…' : 'Ask the coach' }}
+                </button>
+              </form>
+
+              <p v-if="coachError" class="error">{{ coachError }}</p>
+
+              <div v-if="coachResult" class="coach-result">
+                <p v-if="coachResult.reply" class="coach-reply">{{ coachResult.reply }}</p>
+                <div v-if="coachResult.suggestions && coachResult.suggestions.length" class="coach-sugg">
+                  <p class="muted small">Lines you could say:</p>
+                  <div v-for="(s, i) in coachResult.suggestions" :key="i" class="coach-sugg-line">
+                    <span>{{ s }}</span>
+                    <button type="button" class="star" title="Copy" @click="copyText(s)">⧉</button>
+                  </div>
+                </div>
+                <p v-if="coachResult.tip" class="coach-tip">💡 {{ coachResult.tip }}</p>
+              </div>
             </div>
           </template>
         </div>
@@ -2599,6 +2663,13 @@ export default {
       rpSuggestErr: "", // last AI suggestion failure
       rpDrafting: false, // full-profile AI draft in flight
       rpDraft: null, // {summary, backstory, appearance, personality, rp_rules} preview
+      // --- AI RP coach ---
+      coachCharacter: "",
+      coachQuestion: "",
+      coachLoading: false,
+      coachError: "",
+      coachResult: null, // {reply, suggestions, tip, chat_lines}
+      chatlogLines: [], // my own recent in-game chat (private)
       // item detail popup (7-day chart + price facts)
       itemPopup: null, // {id, name, price, points}
       // global header search (items, recipes, NPCs, quests, characters)
@@ -4093,6 +4164,57 @@ export default {
     canEditEntry(e) {
       if (!this.rpMe) return false;
       return !e.token_id || e.token_id === this.rpMe.token_id;
+    },
+    // --- AI RP coach -------------------------------------------------------
+    // Load my own recent in-game chat lines (private, 30-min window) so the
+    // coach panel can show exactly what the AI will see.
+    async loadChatlog() {
+      if (!this.postToken) {
+        this.chatlogLines = [];
+        return;
+      }
+      if (!this.coachCharacter) {
+        const mine = this.profileChars[0];
+        this.coachCharacter = mine ? mine.name : "";
+      }
+      if (!this.coachCharacter) return;
+      try {
+        const r = await api.rpChatlog(this.coachCharacter, this.postToken);
+        this.chatlogLines = (r && r.lines) || [];
+      } catch {
+        this.chatlogLines = [];
+      }
+    },
+    // Ask the coach what to say next. Sends my character + question; the API
+    // adds my profile and recent chat as context.
+    async askCoach() {
+      const q = this.coachQuestion.trim();
+      if (!q || this.coachLoading) return;
+      if (!this.postToken) {
+        this.coachError = "The coach needs your member token — set it once on the Announcements tab.";
+        return;
+      }
+      this.coachLoading = true;
+      this.coachError = "";
+      this.coachResult = null;
+      try {
+        const r = await api.rpCoach(
+          { character: this.coachCharacter, question: q },
+          this.postToken
+        );
+        if (r && !r.error && (r.reply || (r.suggestions && r.suggestions.length))) {
+          this.coachResult = r;
+        } else {
+          this.coachError = (r && r.error) || "The coach could not answer — try again.";
+        }
+      } catch {
+        this.coachError = "The coach could not answer — check your connection and token.";
+      } finally {
+        this.coachLoading = false;
+      }
+    },
+    copyText(text) {
+      if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
     },
     // AI writes a COMPLETE profile from the character's game data — shown as
     // a preview the member can read, tweak and accept (they are new to RP).
@@ -7417,6 +7539,144 @@ details[open] > summary.guide-h4::after {
   padding: 0.1rem 0.55rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* ---------------- AI RP coach ---------------- */
+.coach-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.coach-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.coach-head b {
+  font-size: 1.02rem;
+}
+.coach-head p {
+  margin: 0.25rem 0 0;
+  max-width: 60ch;
+}
+.coach-log {
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+.coach-log summary {
+  cursor: pointer;
+  color: var(--gold-bright);
+  font-size: 0.82rem;
+}
+.coach-lines {
+  margin-top: 0.5rem;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.coach-line {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  display: flex;
+  gap: 0.45rem;
+  align-items: baseline;
+}
+.coach-ch {
+  flex: none;
+  min-width: 4.2rem;
+  color: var(--muted);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.coach-line b {
+  flex: none;
+  color: var(--gold-bright);
+  font-weight: 600;
+}
+.coach-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.coach-form textarea {
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 0.5rem 0.75rem;
+  resize: vertical;
+}
+.coach-form textarea:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+.coach-form button {
+  align-self: flex-start;
+  background: linear-gradient(180deg, #d9b45c, #a8842f);
+  border: 1px solid var(--gold);
+  border-radius: 6px;
+  color: #1a1508;
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 0.45rem 1.2rem;
+  cursor: pointer;
+}
+.coach-form button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.coach-result {
+  background: #191712;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.coach-reply {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.coach-sugg {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.coach-sugg p {
+  margin: 0;
+}
+.coach-sugg-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.coach-sugg-line span {
+  flex: 1;
+  white-space: pre-wrap;
+}
+.coach-tip {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  border-top: 1px solid var(--edge);
+  padding-top: 0.6rem;
 }
 
 /* ---------------- misc ---------------- */

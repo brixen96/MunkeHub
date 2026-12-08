@@ -45,7 +45,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.1"
+const version = "0.8.2"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -688,6 +688,23 @@ func main() {
 			return nil
 		}
 		return b
+	})
+
+	// RP chat log: tail Logs/WoWChatLog.txt and upload new lines so the
+	// website's AI RP coach can see what is being said in game.
+	startChatTailer(*apiURL, *token, path, func() string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return ""
+		}
+		payload, err := extractField(b, syncRe, "syncJSON")
+		if err != nil {
+			return ""
+		}
+		if m := nameRe.FindStringSubmatch(payload); m != nil {
+			return m[1]
+		}
+		return ""
 	})
 
 	// Sniper: WoW addons cannot do HTTP, so while WoW is CLOSED we fetch the

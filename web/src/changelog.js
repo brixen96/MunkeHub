@@ -2,6 +2,16 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.60",
+    date: "2026-12-08",
+    entries: [
+      "New 🤖 AI Roleplay Coach on the Roleplay page: stuck on what to say? Ask it and get 2-3 lines you can paste straight into the game, plus a short RP tip.",
+      "The coach reads your character profile and your recent in-game chat — say, yell, emote, party, raid, guild and whisper — so its suggestions fit the scene you are actually in.",
+      "Your chat is private: only you can see it, it is deleted after 30 minutes, and you can turn it off any time with /mh chatlog in game.",
+      "Addon 0.8.53 turns on WoW chat logging at login so the helper can read it. Helper 0.8.2 uploads new chat lines while you play.",
+    ],
+  },
+  {
     version: "0.8.59",
     date: "2026-12-07",
     entries: [
