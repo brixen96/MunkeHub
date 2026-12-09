@@ -2592,7 +2592,7 @@
 </template>
 
 <script>
-import { api, WEB_VERSION, probeHelperToken } from "./api";
+import { api, WEB_VERSION, probeHelperToken, takeTokenFromHash } from "./api";
 import { CHANGELOG } from "./changelog";
 import { GUIDES } from "./guides";
 import { RECIPES } from "./recipes";
@@ -2869,9 +2869,18 @@ export default {
     };
   },
   async created() {
-    // Auto-login: if the MunkeHub helper is running on this PC, take the
-    // token from it (loopback only) — members never paste a token again.
-    // A manually saved token wins (it was chosen on purpose).
+    // Auto-login, in priority order:
+    //   1. a token the helper pushed in the URL fragment (#token=…) — this is
+    //      the only path that works from the public guild link, because
+    //      Chrome blocks a public HTTP page from fetching loopback.
+    //   2. a token already saved in this browser (chosen on purpose).
+    //   3. the loopback probe (works only when the site is on localhost).
+    const hashToken = takeTokenFromHash();
+    if (hashToken) {
+      this.postToken = hashToken;
+      this.tokenSource = "helper";
+      localStorage.setItem("munkehub_token", hashToken);
+    }
     if (!this.postToken) {
       const helperToken = await probeHelperToken();
       if (helperToken) {

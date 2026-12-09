@@ -35,6 +35,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,7 +46,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.2"
+const version = "0.8.3"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -383,6 +384,39 @@ func uninstallSelf(exePath string) error {
 type fileConfig struct {
 	API   string `json:"api"`
 	Token string `json:"token"`
+	// Site is the website URL the helper opens with the token in the URL
+	// fragment. Defaults to defaultAPI (the guild link).
+	Site string `json:"site"`
+}
+
+// openSiteWithToken launches the default browser at <site>#token=<token>.
+//
+// WHY: Chrome's Private Network Access policy blocks a public HTTP page from
+// fetching http://127.0.0.1:4714 (loopback is a "more private address space"
+// and the page is not a secure context). No CORS header can fix that — the
+// browser refuses before the request is sent. So the helper pushes the token
+// to the browser instead of the browser pulling it.
+//
+// The token travels in the URL *fragment*, which browsers never send to the
+// server — it stays on the client. The site reads it, stores it, and strips
+// it from the address bar.
+func openSiteWithToken(site, token string) error {
+	if site == "" {
+		site = defaultAPI
+	}
+	// Strip any existing fragment so we never stack tokens.
+	if i := strings.Index(site, "#"); i >= 0 {
+		site = site[:i]
+	}
+	url := site + "#token=" + url.QueryEscape(token)
+	logf("opening browser: %s#token=…", site)
+	// `cmd /c start "" "<url>"` — the empty title argument is required so
+	// Windows does not treat the URL as a window title.
+	cmd := exec.Command("cmd", "/c", "start", "", url)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("could not open the browser: %w", err)
+	}
+	return nil
 }
 
 func loadConfig() fileConfig {
@@ -554,6 +588,7 @@ func main() {
 	uninstall := flag.Bool("uninstall", false, "remove automatic startup")
 	silentFlag := flag.Bool("silent", false, "run without console output (log to helper.log)")
 	noUpdate := flag.Bool("noupdate", false, "skip the self-update check at startup")
+	noOpen := flag.Bool("noopen", false, "do not open the website in the browser at startup")
 	debugFlag := flag.Bool("debug", false, "verbose logging: every tick, every field, every POST")
 	flag.Parse()
 
@@ -652,8 +687,24 @@ func main() {
 	}
 
 	// Auto-login for the website: serve the token on localhost (loopback only).
+	// Kept for same-origin/localhost use; the public site cannot reach it
+	// (Chrome Private Network Access), so we also push the token via the
+	// browser below.
 	if *token != "" {
 		startTokenServer(*token)
+	}
+
+	// Push the token to the browser: open the site with #token=… once per
+	// helper start. This is the path that actually works from the public
+	// guild link, where the loopback probe is blocked by the browser.
+	if *token != "" && !*once && !*noOpen {
+		site := cfg.Site
+		if site == "" {
+			site = *apiURL
+		}
+		if err := openSiteWithToken(site, *token); err != nil {
+			logf("auto-login: %v", err)
+		}
 	}
 
 	path, err := findFile(*file)

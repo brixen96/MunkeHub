@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.65",
+    date: "2026-12-09",
+    entries: [
+      "Fixed auto-login from the guild link: browsers block a public page from reaching the helper on your own PC, so the helper now opens the site with your token instead. Start the helper and the site signs you in automatically.",
+      "Helper 0.8.3: opens the website with your token at startup (use -noopen to skip). The token is passed in the URL fragment, which never reaches the server and is removed from the address bar immediately.",
+    ],
+  },
+  {
     version: "0.8.64",
     date: "2026-12-08",
     entries: [

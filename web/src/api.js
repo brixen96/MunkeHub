@@ -11,6 +11,11 @@ async function get(path) {
 // Auto-login: the MunkeHub helper serves the member's token on localhost
 // (127.0.0.1:4714, loopback only). If it answers, the site fills the token
 // automatically — no pasting. Resolves null when no helper is running.
+//
+// NOTE: this only works when the site itself is on localhost. Chrome's
+// Private Network Access policy blocks a public HTTP page from reaching
+// loopback, so from the guild link the helper pushes the token via the URL
+// fragment instead (see takeTokenFromHash below).
 export async function probeHelperToken() {
   try {
     const ctl = new AbortController();
@@ -25,8 +30,26 @@ export async function probeHelperToken() {
   }
 }
 
+// takeTokenFromHash reads a token the helper put in the URL fragment
+// (<site>#token=…), then strips it from the address bar so it is not left in
+// history or copied when the member shares the link.
+//
+// The fragment never reaches the server — browsers do not send it — so the
+// token stays on the client.
+export function takeTokenFromHash() {
+  const hash = window.location.hash || "";
+  if (!hash || hash.indexOf("token=") < 0) return null;
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const token = params.get("token");
+  if (!token) return null;
+  // Remove the fragment without adding a history entry.
+  const clean = window.location.pathname + window.location.search;
+  window.history.replaceState(null, "", clean);
+  return token;
+}
+
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.64";
+export const WEB_VERSION = "0.8.65";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),

@@ -29,7 +29,7 @@ const version = "0.8.61"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.8.2"
+const helperVersion = "0.8.3"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
