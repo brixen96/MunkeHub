@@ -150,6 +150,42 @@ Roleplay page ──POST /rp/coach {character, question}────────
 logout rather than writing every line live. The tailer handles both (it reads
 whatever has appeared), but run the helper with `-debug` and watch the
 `chatlog: file N bytes` lines to see how live it actually is.
+
+---
+
+## 🧙 "Your character" dashboard (v0.8.67)
+
+One call — `GET /api/v1/me/dashboard?name=First` (member token required) —
+returns everything about the character the member picked on the site. It is
+the personalised replacement for the generic guild stat cards at the top of
+the Guild Roster.
+
+```
+characters  ─┐
+quest_logs  ─┤
+bags        ─┼──> meDashboard() ──> {character, online, quests, next_quests,
+presence    ─┤                       bags, ledger, professions, rp_profile,
+gold_ledger ─┤                       unlocks, talent, route}
+rp_profiles ─┘
+```
+
+| Field | Source | Shown as |
+|---|---|---|
+| `character` | `characters` | name, level, race/class/spec, zone, iLvl, gold |
+| `online` | `presence` (< 3 min) | "● In game now" / "○ Offline" |
+| `quests` | `quest_logs` | XP bar (xp / xp_max), quests done / total |
+| `next_quests` | `quest_logs` | "Do next" — 5 lowest-level open quests |
+| `bags` | `bags` × market | bag value in gold + item count |
+| `ledger` | `gold_ledger` | net + gold/hour for this character |
+| `professions` | `characters.prof_levels` | "Tailoring 225, Enchanting 5" |
+| `unlocks` | `unlocks.go` | "Coming up" — next 10 levels of spells |
+| `talent` | `talents.go` | talent hint for the level bracket |
+| `route` | `leveling.go` | "Level here" — zones for the level |
+
+**Ownership:** the character must be synced under the caller's `token_id`
+(404 otherwise) — nobody can read another member's private dashboard.
+**Guests** and visitors without a token see the normal guild dashboard only.
+
 | Real-time push to website | Chain is: game → SavedVariables (on reload/logout) → helper → API |
 | Reading *their* SavedVariables | Each player's file is on their own PC — only their helper can read it |
 

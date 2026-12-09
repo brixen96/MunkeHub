@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.67",
+    date: "2026-12-09",
+    entries: [
+      "New 'Your character' panel at the top of the Guild Roster: pick your character and the site shows YOUR level progress, gold, bag value, quests done, ledger net and gold/hour — instead of only guild-wide numbers.",
+      "It also lists your next quests to do, what you unlock in the next 10 levels, your professions and where to level next.",
+      "Guests and visitors without a character still see the normal guild dashboard.",
+    ],
+  },
+  {
     version: "0.8.66",
     date: "2026-12-09",
     entries: [

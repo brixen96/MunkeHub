@@ -192,6 +192,109 @@
     <main>
       <!-- ================= ROSTER ================= -->
       <section v-show="tab === 'roster'">
+        <!-- ===== YOUR CHARACTER (personalised dashboard) ===== -->
+        <div v-if="activeCharName && !guestMode" class="me-panel">
+          <div class="me-head">
+            <span class="me-avatar" :class="classSlug(activeCharForCrest && activeCharForCrest.class)">
+              <img v-if="activeCharForCrest && avatarSrc(activeCharForCrest)"
+                   :src="avatarSrc(activeCharForCrest)" alt=""
+                   @error="$event.target.style.display = 'none'">
+              <span v-else v-html="classGlyph(activeCharForCrest && activeCharForCrest.class)"></span>
+            </span>
+            <div class="me-id">
+              <h2 class="me-name" :style="{ color: activeCharRow ? classColor(activeCharRow) : 'var(--gold-bright)' }">
+                {{ activeCharName }}
+              </h2>
+              <p class="me-meta" v-if="activeCharRow">{{ meMetaLine }}</p>
+              <p class="me-meta" v-else-if="meDash && meDash.character">
+                Level {{ meDash.character.level }} · {{ meDash.character.race }} {{ meDash.character.class }}
+              </p>
+            </div>
+            <span class="me-online" :class="{ on: meDash && meDash.online }">
+              {{ meDash && meDash.online ? '● In game now' : '○ Offline' }}
+            </span>
+          </div>
+
+          <p v-if="meDashError" class="muted small me-note">{{ meDashError }}</p>
+          <p v-else-if="!meDash" class="muted small me-note">Loading your character…</p>
+
+          <template v-else>
+            <!-- XP bar -->
+            <div class="me-xp" v-if="meDash.quests && meDash.quests.xp_max">
+              <div class="me-xp-top">
+                <span>Level {{ meDash.character.level }} progress</span>
+                <span class="me-xp-num">{{ fmtNum(meDash.quests.xp) }} / {{ fmtNum(meDash.quests.xp_max) }} XP · {{ meDash.quests.xp_pct }}%</span>
+              </div>
+              <div class="gp-bar"><div class="gp-fill" :style="{ width: meDash.quests.xp_pct + '%' }"></div></div>
+            </div>
+
+            <!-- stat tiles -->
+            <div class="me-tiles">
+              <div class="me-tile">
+                <span class="me-tile-num">{{ fmtMoney(meDash.character.gold) }}</span>
+                <span class="me-tile-label">Gold on hand</span>
+              </div>
+              <div class="me-tile">
+                <span class="me-tile-num">{{ fmtMoney(meDash.bags.value) }}</span>
+                <span class="me-tile-label">Bags worth <span class="me-tile-sub">({{ fmtNum(meDash.bags.items) }} items)</span></span>
+              </div>
+              <div class="me-tile">
+                <span class="me-tile-num">{{ meDash.quests.complete }}/{{ meDash.quests.total }}</span>
+                <span class="me-tile-label">Quests done</span>
+              </div>
+              <div class="me-tile">
+                <span class="me-tile-num">{{ meDash.character.ilvl ? meDash.character.ilvl.toFixed(1) : '—' }}</span>
+                <span class="me-tile-label">Item level</span>
+              </div>
+              <div class="me-tile" v-if="meDash.ledger && (meDash.ledger.income || meDash.ledger.expense)">
+                <span class="me-tile-num" :class="{ 'me-pos': meDash.ledger.net >= 0, 'me-neg': meDash.ledger.net < 0 }">
+                  {{ meDash.ledger.net >= 0 ? '+' : '' }}{{ fmtMoney(meDash.ledger.net) }}
+                </span>
+                <span class="me-tile-label">Ledger net</span>
+              </div>
+              <div class="me-tile" v-if="meDash.ledger && meDash.ledger.per_hour">
+                <span class="me-tile-num">{{ fmtMoney(meDash.ledger.per_hour) }}</span>
+                <span class="me-tile-label">Gold / hour</span>
+              </div>
+            </div>
+
+            <!-- next quests + unlocks -->
+            <div class="me-cols">
+              <div class="me-col">
+                <h3 class="me-col-title">📜 Do next</h3>
+                <ul v-if="meDash.next_quests && meDash.next_quests.length" class="me-list">
+                  <li v-for="q in meDash.next_quests" :key="q.id">
+                    <a :href="'https://www.wowhead.com/forever/quest=' + q.id"
+                       data-wowhead="" target="_blank" rel="noopener">{{ q.title }}</a>
+                    <span class="me-list-lvl">Lvl {{ q.level }}</span>
+                  </li>
+                </ul>
+                <p v-else class="muted small">No open quests synced — /reload in game.</p>
+              </div>
+              <div class="me-col">
+                <h3 class="me-col-title">✨ Coming up</h3>
+                <ul v-if="meDash.unlocks && meDash.unlocks.length" class="me-list">
+                  <li v-for="(u, i) in meDash.unlocks.slice(0, 5)" :key="i">
+                    <b>Lvl {{ u.level }}</b> — {{ u.spell }}
+                    <span v-if="u.note" class="me-list-note">{{ u.note }}</span>
+                  </li>
+                </ul>
+                <p v-else class="muted small">Nothing new in the next 10 levels.</p>
+              </div>
+            </div>
+
+            <!-- professions + route -->
+            <div class="me-foot">
+              <span v-if="meDash.professions && meDash.professions.length" class="me-profs">
+                <b>Professions:</b> {{ meProfLine }}
+              </span>
+              <span v-if="meDash.route && meDash.route.length" class="me-route">
+                <b>Level here:</b> {{ meDash.route[0].zones.join(', ') }}
+              </span>
+            </div>
+          </template>
+        </div>
+
         <!-- dashboard cards -->
         <div class="dash" v-if="stats">
           <div class="dash-card">
@@ -2863,6 +2966,10 @@ export default {
       // First-visit modal: shown once until a character or Guest is chosen.
       identityPrompt: false,
       activeSaving: false,
+      // --- "Your character" dashboard (personalised roster panel) ---
+      meDash: null, // {character, online, quests, next_quests, bags, ledger, ...}
+      meDashError: "",
+      meDashFor: "", // character name the current meDash belongs to
       posting: false,
       postError: "",
       postOk: false,
@@ -2934,6 +3041,15 @@ export default {
     if (this.presenceTimer) clearInterval(this.presenceTimer);
     this.stopGoldLive();
   },
+  watch: {
+    // Reload the personalised dashboard whenever the identity changes.
+    activeCharacter() {
+      this.loadMeDash();
+    },
+    guestMode() {
+      this.loadMeDash();
+    },
+  },
   computed: {
     // Does the selected character already have a profile? (form title)
     profileExists() {
@@ -2988,6 +3104,25 @@ export default {
       if (this.guestMode || !this.activeCharacter) return null;
       return this.activeCharRow ||
         this.myCharacters.find((c) => c.name === this.activeCharacter) || null;
+    },
+    // "Level 37 · Undead Priest · Shadow · 📍 Tirisfal Glades" — built as one
+    // string so Vue's whitespace handling cannot glue words together.
+    meMetaLine() {
+      const c = this.activeCharRow;
+      if (!c) return "";
+      const parts = [`Level ${c.level}`];
+      const raceClass = [c.race, c.class].filter(Boolean).join(" ");
+      if (raceClass) parts.push(raceClass);
+      if (c.spec) parts.push(c.spec);
+      if (c.zone) parts.push("📍 " + c.zone);
+      return parts.join(" · ");
+    },
+    // "Tailoring 225, Enchanting 5" — same reason as meMetaLine.
+    meProfLine() {
+      if (!this.meDash || !this.meDash.professions) return "";
+      return this.meDash.professions
+        .map((p) => (p.skill ? `${p.name} ${p.skill}` : p.name))
+        .join(", ");
     },
     // Global header search — one box, every data source we have client-side.
     // Returns grouped results: {items, recipes, npcs, quests, characters}.
@@ -4292,6 +4427,12 @@ export default {
                      me.characters.some((c) => c.name === this.activeCharacter)) {
             // Picked on this browser before the server knew — push it up.
             this.setActiveCharacter();
+          } else if (this.activeCharacter) {
+            // Stale pick: the character is no longer synced under this token
+            // (renamed, deleted, or a different member's token). Drop it so
+            // the greeting, crest and dashboard do not point at a ghost.
+            this.activeCharacter = "";
+            localStorage.removeItem("munkehub_active_char");
           }
           if (!this.rsvpName && me.characters && me.characters.length) {
             this.rsvpName = me.characters[0].name;
@@ -4303,11 +4444,40 @@ export default {
             this.rpProfile.character = me.characters[0].name;
           }
           this.maybePromptIdentity();
+          this.loadMeDash();
         } else {
           this.rpMe = null;
         }
       } catch {
         this.rpMe = null;
+      }
+    },
+    // Load the personalised "your character" dashboard for the active
+    // character. Silent no-op for guests / no token / no pick.
+    async loadMeDash() {
+      if (!this.postToken || this.guestMode || !this.activeCharacter) {
+        this.meDash = null;
+        this.meDashError = "";
+        this.meDashFor = "";
+        return;
+      }
+      const name = this.activeCharacter;
+      this.meDashFor = name;
+      try {
+        const d = await api.meDashboard(name, this.postToken);
+        if (this.meDashFor !== name) return; // identity changed mid-flight
+        if (d && !d.error) {
+          this.meDash = d;
+          this.meDashError = "";
+        } else {
+          this.meDash = null;
+          this.meDashError = (d && d.error) || "Could not load your character.";
+        }
+      } catch {
+        if (this.meDashFor === name) {
+          this.meDash = null;
+          this.meDashError = "Could not load your character.";
+        }
       }
     },
     // Show the "who are you?" modal on first visit — but only when there is
@@ -4357,6 +4527,7 @@ export default {
       } finally {
         this.activeSaving = false;
       }
+      this.loadMeDash();
     },
     // Edit/delete buttons only on my own (or unclaimed) profiles.
     canEditProfile(p) {
@@ -5744,6 +5915,141 @@ main {
   gap: 0.8rem;
   margin-bottom: 0.8rem;
 }
+
+/* ---------------- your character (personalised dashboard) ---------------- */
+.me-panel {
+  background: linear-gradient(180deg, rgba(60, 48, 24, 0.35), var(--stone));
+  border: 1px solid var(--edge);
+  border-top: 2px solid var(--gold);
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+  margin-bottom: 1rem;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+.me-head {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+.me-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 2px solid var(--gold);
+  background: #131217;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.me-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.me-avatar svg { width: 28px; height: 28px; }
+.me-id { flex: 1 1 auto; min-width: 0; }
+.me-name {
+  margin: 0;
+  font-family: Georgia, serif;
+  font-size: 1.35rem;
+  letter-spacing: 0.02em;
+}
+.me-meta {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.me-online {
+  font-size: 0.78rem;
+  color: var(--muted);
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  padding: 0.2rem 0.7rem;
+  white-space: nowrap;
+}
+.me-online.on {
+  color: #7fd18a;
+  border-color: rgba(127, 209, 138, 0.5);
+  text-shadow: 0 0 6px rgba(127, 209, 138, 0.6);
+}
+.me-note { margin: 0.6rem 0 0; }
+.me-xp { margin-top: 0.9rem; }
+.me-xp-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 0.3rem;
+}
+.me-xp-num { color: var(--gold-bright); font-variant-numeric: tabular-nums; }
+.me-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+.me-tile {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.me-tile-num {
+  font-family: Georgia, serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--gold-bright);
+  font-variant-numeric: tabular-nums;
+}
+.me-tile-num.me-pos { color: #7fd18a; }
+.me-tile-num.me-neg { color: #e08a8a; }
+.me-tile-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.me-tile-sub { text-transform: none; letter-spacing: 0; }
+.me-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.me-col-title {
+  margin: 0 0 0.4rem;
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--gold);
+}
+.me-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+}
+.me-list li { margin: 0.25rem 0; line-height: 1.4; }
+.me-list a { color: var(--gold-bright); }
+.me-list-lvl {
+  margin-left: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.me-list-note { color: var(--muted); font-size: 0.78rem; }
+.me-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.4rem;
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--edge);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.me-foot b { color: var(--gold); font-weight: 600; }
+.me-prof-skill { color: var(--gold-bright); font-variant-numeric: tabular-nums; }
 /* online dot on roster names */
 .online-dot {
   color: #555;

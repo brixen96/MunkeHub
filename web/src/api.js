@@ -49,7 +49,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.66";
+export const WEB_VERSION = "0.8.67";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -228,6 +228,11 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(data),
+    }).then((r) => r.json()),
+  // "Your character" dashboard: everything about MY character in one call.
+  meDashboard: (name, token) =>
+    fetch(`/api/v1/me/dashboard?name=${encodeURIComponent(name)}`, {
+      headers: { Authorization: `Bearer ${token}` },
     }).then((r) => r.json()),
   // Guild watchlist (⭐) — friends-only site, no auth by design.
   ahWatchlist: () => get("/ah/watchlist"),

@@ -26,7 +26,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.61"
+const version = "0.8.67"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -194,6 +194,10 @@ func main() {
 		api.GET("/rp/chatlog", requireToken(db), func(c *gin.Context) { rpChatLogGet(c, db) })
 		api.POST("/rp/coach", requireMemberOrAdmin(db), func(c *gin.Context) { rpCoach(c, db) })
 		api.DELETE("/rp/:kind/:id", requireMemberOrAdmin(db), func(c *gin.Context) { rpDelete(c, db) })
+
+		// "Your character" dashboard: one call with everything about MY
+		// character (level, XP, quests, bags, gold, unlocks, route).
+		api.GET("/me/dashboard", requireToken(db), func(c *gin.Context) { meDashboard(c, db) })
 
 		// Weekly AI digest preview (auto-posts on Sundays via the poller)
 		api.GET("/ah/digest", func(c *gin.Context) { ahDigestHandler(c, db) })
