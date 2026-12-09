@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.66",
+    date: "2026-12-09",
+    entries: [
+      "Fixed the helper opening the wrong address: it pointed the browser at the API port (4711) instead of the website (4712), which showed '404 page not found'. Helper 0.8.4 now derives the website address from the API address.",
+      "Opening the API port in a browser now explains where the website is instead of showing a bare 404.",
+    ],
+  },
+  {
     version: "0.8.65",
     date: "2026-12-09",
     entries: [

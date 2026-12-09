@@ -46,7 +46,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.3"
+const version = "0.8.4"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -389,6 +389,33 @@ type fileConfig struct {
 	Site string `json:"site"`
 }
 
+// siteFromAPI derives the WEBSITE url from the API url.
+//
+// The API and the website are separate containers on separate ports:
+//
+//	API      4711  (internal/diagnostics)
+//	Website  4712  (what members open)
+//
+// The helper's -api flag points at the API, so opening that URL in a browser
+// gives "404 page not found" — the API has no index page. Swap the port.
+func siteFromAPI(apiURL string) string {
+	u, err := url.Parse(apiURL)
+	if err != nil || u.Host == "" {
+		return defaultAPI
+	}
+	host := u.Hostname()
+	port := u.Port()
+	switch port {
+	case "4711", "":
+		port = "4712" // API port (or none) -> website port
+	}
+	u.Host = net.JoinHostPort(host, port)
+	u.Path = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
 // openSiteWithToken launches the default browser at <site>#token=<token>.
 //
 // WHY: Chrome's Private Network Access policy blocks a public HTTP page from
@@ -408,11 +435,11 @@ func openSiteWithToken(site, token string) error {
 	if i := strings.Index(site, "#"); i >= 0 {
 		site = site[:i]
 	}
-	url := site + "#token=" + url.QueryEscape(token)
+	target := site + "#token=" + url.QueryEscape(token)
 	logf("opening browser: %s#token=…", site)
 	// `cmd /c start "" "<url>"` — the empty title argument is required so
 	// Windows does not treat the URL as a window title.
-	cmd := exec.Command("cmd", "/c", "start", "", url)
+	cmd := exec.Command("cmd", "/c", "start", "", target)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("could not open the browser: %w", err)
 	}
@@ -697,10 +724,15 @@ func main() {
 	// Push the token to the browser: open the site with #token=… once per
 	// helper start. This is the path that actually works from the public
 	// guild link, where the loopback probe is blocked by the browser.
+	//
+	// The site is NOT the API: they are separate containers on separate
+	// ports (API 4711, website 4712). Opening the API port gives
+	// "404 page not found", so derive the website URL from the API URL
+	// unless config.json sets an explicit "site".
 	if *token != "" && !*once && !*noOpen {
 		site := cfg.Site
 		if site == "" {
-			site = *apiURL
+			site = siteFromAPI(*apiURL)
 		}
 		if err := openSiteWithToken(site, *token); err != nil {
 			logf("auto-login: %v", err)

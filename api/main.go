@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,7 +30,7 @@ const version = "0.8.61"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.8.3"
+const helperVersion = "0.8.4"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -79,6 +80,28 @@ func main() {
 	}
 
 	r := gin.Default()
+
+	// Friendly 404: the API and the website are separate containers on
+	// separate ports (API 4711, website 4712). Opening the API port in a
+	// browser used to show a bare "404 page not found" — say where to go.
+	r.NoRoute(func(c *gin.Context) {
+		if c.Request.URL.Path == "/" {
+			// c.Request.Host includes the port — strip it so the hint reads
+			// "http://host:4712", not "http://host:4711:4712".
+			host := c.Request.Host
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+			c.String(http.StatusNotFound,
+				"MunkeHub API v%s is running.\n\n"+
+					"This is the API port — the website is on port 4712.\n"+
+					"Try http://%s:4712 instead.\n\n"+
+					"Health: /health\n",
+				version, host)
+			return
+		}
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found", "path": c.Request.URL.Path})
+	})
 
 	// Health for Docker / uptime checks
 	r.GET("/health", func(c *gin.Context) {
