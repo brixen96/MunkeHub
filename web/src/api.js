@@ -49,7 +49,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.67";
+export const WEB_VERSION = "0.8.68";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -69,6 +69,8 @@ export const api = {
     }),
   characters: () => get("/characters"),
   stats: () => get("/stats"),
+  // Guild pulse: merged "what has the guild been doing" feed (public).
+  activity: (limit = 20) => get(`/activity?limit=${limit}`),
   // Character sheet {model, talents, classId} — proxied from the armory's
   // API (their site sends no CORS headers).
   charModel: (slug) => get("/charmodel/" + encodeURIComponent(slug)),

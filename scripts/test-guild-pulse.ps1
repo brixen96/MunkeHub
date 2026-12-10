@@ -1,0 +1,95 @@
+# E2E test: Guild pulse activity feed — 0.8.68.
+# Run against a throwaway API:
+#   $env:MUNKEHUB_DB="api/test-pulse.db"; $env:MUNKEHUB_PORT="4717"; $env:MUNKEHUB_ADMIN_TOKEN="testadmin"
+#   go -C api run .
+#   powershell -File scripts\test-guild-pulse.ps1
+$ErrorActionPreference = "Stop"
+$base = "http://localhost:4717/api/v1"
+$fail = 0
+function Check($name, $cond, $detail = "") {
+    if ($cond) { Write-Host "  PASS  $name" -ForegroundColor Green }
+    else { Write-Host "  FAIL  $name  $detail" -ForegroundColor Red; $script:fail++ }
+}
+
+$admin = @{ "X-Admin-Token" = "testadmin" }
+$run = Get-Random
+$tok = (Invoke-RestMethod -Method Post -Uri "$base/tokens" -Headers $admin -Body (@{label="pulse-$run"} | ConvertTo-Json)).token
+$h = @{ Authorization = "Bearer $tok" }
+Check "minted a token" ([bool]$tok)
+
+# --- seed one row in every source -----------------------------------------
+Invoke-RestMethod -Method Post -Uri "$base/rp/profiles" -Headers $h -Body (@{
+    character = "Kragor"; author = "Kragor"; summary = "A grim orc warrior."
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/rp/journals" -Headers $h -Body (@{
+    character = "Kragor"; author = "Kragor"; title = "The Long March"; body = "We walked north."
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/rp/scenes" -Headers $h -Body (@{
+    title = "Tavern Brawl"; participants = "Kragor, Lira"; body = "Chairs flew."
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/rp/lore" -Headers $h -Body (@{
+    title = "The Ashen Pact"; category = "History"; body = "An old oath."
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/board/orders" -Headers $h -Body (@{
+    item_name = "Thorium Bar"; qty = 40; wanted_by = "Lira"
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/board/orders" -Headers $h -Body (@{
+    item_name = "LFM: Scholomance"; qty = 1; wanted_by = "Kragor"
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/board/events" -Headers $h -Body (@{
+    title = "Raid Night"; when_text = "Sunday 20:00"
+} | ConvertTo-Json) | Out-Null
+
+Invoke-RestMethod -Method Post -Uri "$base/announcements" -Headers $h -Body (@{
+    title = "Guild Meeting"; body = "Everyone come."
+} | ConvertTo-Json) | Out-Null
+
+# --- assertions ------------------------------------------------------------
+$feed = Invoke-RestMethod "$base/activity?limit=50"
+$items = @($feed.items)
+Check "feed returns items" ($items.Count -ge 8) "got=$($items.Count)"
+
+$kinds = $items | ForEach-Object { $_.kind }
+foreach ($k in @("journal", "scene", "lore", "profile", "order", "lfm", "event", "announcement")) {
+    Check "feed contains kind '$k'" ($kinds -contains $k)
+}
+
+# Every item must carry an icon + verb text (the UI renders these directly).
+$bad = @($items | Where-Object { -not $_.icon -or -not $_.text })
+Check "every item has icon + text" ($bad.Count -eq 0) "bad=$($bad.Count)"
+
+# LFM marker must be stripped from the subject.
+$lfm = $items | Where-Object { $_.kind -eq "lfm" } | Select-Object -First 1
+Check "LFM subject has no 'LFM: ' prefix" ($lfm.subject -eq "Scholomance") "got='$($lfm.subject)'"
+
+# Newest first: timestamps must be non-increasing.
+$ats = @($items | ForEach-Object { $_.at })
+$sorted = @($ats | Sort-Object -Descending)
+Check "feed is newest-first" (($ats -join "|") -eq ($sorted -join "|"))
+
+# limit is honoured.
+$small = Invoke-RestMethod "$base/activity?limit=3"
+Check "limit=3 returns 3" (@($small.items).Count -eq 3) "got=$(@($small.items).Count)"
+
+# since= filters to newer rows only.
+$future = [uri]::EscapeDataString("2099-01-01 00:00:00")
+$none = Invoke-RestMethod "$base/activity?since=$future"
+Check "since=future returns nothing" (@($none.items).Count -eq 0) "got=$(@($none.items).Count)"
+
+# bad limit falls back to the default instead of erroring.
+$badLimit = Invoke-RestMethod "$base/activity?limit=99999"
+Check "limit=99999 falls back safely" (@($badLimit.items).Count -le 200)
+
+# public read: no token needed.
+$anon = Invoke-RestMethod "$base/activity"
+Check "public read works without a token" (@($anon.items).Count -ge 8)
+
+Write-Host ""
+if ($fail -eq 0) { Write-Host "ALL CHECKS PASSED" -ForegroundColor Green }
+else { Write-Host "$fail CHECK(S) FAILED" -ForegroundColor Red; exit 1 }

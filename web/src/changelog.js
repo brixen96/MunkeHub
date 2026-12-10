@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.68",
+    date: "2026-12-10",
+    entries: [
+      "New 'Guild pulse' feed on the Guild Roster: a running list of what the guild has actually been doing — journals written, scenes logged, lore added, RP profiles, crafting orders, LFM groups, events and announcements — newest first.",
+      "It is built from data the site already had, so it works retroactively: everything posted before today shows up too.",
+      "Public and read-only — no new buttons, nothing to maintain.",
+    ],
+  },
+  {
     version: "0.8.67",
     date: "2026-12-09",
     entries: [

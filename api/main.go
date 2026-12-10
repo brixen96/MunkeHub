@@ -26,7 +26,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.67"
+const version = "0.8.68"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -160,6 +160,9 @@ func main() {
 
 		// Dashboard stats
 		api.GET("/stats", func(c *gin.Context) { guildStats(c, db) })
+
+		// Guild pulse: merged "what has the guild been doing" feed (public)
+		api.GET("/activity", func(c *gin.Context) { activityFeed(c, db) })
 
 		// Presence: helper heartbeats (token) + roster online dots (public)
 		api.POST("/presence", requireToken(db), func(c *gin.Context) { upsertPresence(c, db) })

@@ -191,6 +191,44 @@ rp_profiles ─┘
 
 ---
 
+## 💓 Guild pulse — activity feed (v0.8.68)
+
+`GET /api/v1/activity?limit=30&since=…` (public, no token) returns one merged,
+newest-first list of what the guild has been doing. **Derived, not stored** —
+there is no `activity` table and no write hooks, so it works retroactively on
+data that already exists and can never drift out of sync.
+
+```
+rp_journals   ─┐
+rp_scenes     ─┤
+rp_lore       ─┤
+rp_profiles   ─┼──> UNION ALL ──> ORDER BY at DESC ──> {items:[{kind, icon,
+orders (craft)─┤                                        actor, text, subject, at}]}
+orders (LFM)  ─┤
+events        ─┤
+announcements ─┘
+```
+
+| kind | icon | text | actor |
+|---|---|---|---|
+| `journal` | 📖 | wrote a journal | character / author |
+| `scene` | 🎭 | logged a scene | author / participants |
+| `lore` | 📜 | added lore | author |
+| `profile` | 🧙 | wrote an RP profile | character |
+| `order` | 🔨 | needs crafted | wanted_by |
+| `lfm` | 👥 | is looking for more | wanted_by |
+| `event` | 📅 | scheduled an event | — |
+| `announcement` | 📣 | posted an announcement | — |
+
+**Timestamps** are converted from SQLite's `"YYYY-MM-DD HH:MM:SS"` (UTC) to
+RFC3339 with a `Z` suffix — without that the browser parses the bare string as
+*local* time and every row shows the wrong "x ago". `since` accepts either
+format. `limit` is clamped to 1–200 (bad values fall back to 30).
+
+**Adding a source** = one more `UNION ALL` branch + one entry in `pulseMeta`.
+
+---
+
 ## Suggested next steps (by value/effort)
 
 | Feature | Value | Effort | Note |

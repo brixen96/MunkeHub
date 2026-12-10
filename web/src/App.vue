@@ -113,7 +113,7 @@
         </div>
       </div>
       <nav class="tabs">
-        <button :class="{ active: tab === 'roster' }" @click="tab = 'roster'">
+        <button :class="{ active: tab === 'roster' }" @click="tab = 'roster'; loadPulse()">
           Guild Roster
         </button>
         <button :class="{ active: tab === 'news' }" @click="tab = 'news'">
@@ -355,6 +355,25 @@
             </div>
             <span class="cc-count">{{ cc.count }} · {{ Math.round((cc.count / stats.characters) * 100) }}%</span>
           </div>
+        </div>
+
+        <!-- guild pulse: what the guild has been doing lately -->
+        <div class="pulse" v-if="pulse.length">
+          <div class="pulse-head">
+            <h2 class="pulse-title">💓 Guild pulse</h2>
+            <span class="pulse-sub">latest from the guild</span>
+          </div>
+          <ul class="pulse-list">
+            <li v-for="(p, i) in pulse" :key="i" class="pulse-item">
+              <span class="pulse-ico">{{ p.icon }}</span>
+              <span class="pulse-body">
+                <b v-if="p.actor" class="pulse-actor">{{ p.actor }}</b>
+                <span class="pulse-text">{{ p.text }}</span>
+                <span v-if="p.subject" class="pulse-subject">“{{ p.subject }}”</span>
+              </span>
+              <span class="pulse-when">{{ fmtAgo(p.at) }}</span>
+            </li>
+          </ul>
         </div>
 
         <div class="panel">
@@ -2970,6 +2989,7 @@ export default {
       meDash: null, // {character, online, quests, next_quests, bags, ledger, ...}
       meDashError: "",
       meDashFor: "", // character name the current meDash belongs to
+      pulse: [], // guild pulse feed [{kind, icon, actor, text, subject, at}]
       posting: false,
       postError: "",
       postOk: false,
@@ -3032,6 +3052,7 @@ export default {
     this.loadPresence();
     this.presenceTimer = setInterval(() => this.loadPresence(), 30000);
     this.loadBoard();
+    this.loadPulse();
     // Auction House: load the default section (deals) + overview + AI advice.
     this.loadAh();
     this.loadAdvice(false);
@@ -3547,6 +3568,17 @@ export default {
     formatDate(iso) {
       if (!iso) return "";
       return new Date(iso).toLocaleString();
+    },
+    // --- Guild pulse ---------------------------------------------------
+    // Merged "what has the guild been doing" feed. Public, cheap, and
+    // derived server-side from tables that already exist.
+    async loadPulse() {
+      try {
+        const d = await api.activity(20);
+        this.pulse = (d && d.items) || [];
+      } catch {
+        this.pulse = [];
+      }
     },
     // --- Auction House -------------------------------------------------
     async loadAh() {
@@ -6144,6 +6176,65 @@ main {
 .os-chip .avatar svg { width: 16px; height: 16px; }
 .os-chip .avatar img { padding: 2px; }
 .os-name { font-size: 0.82rem; font-weight: 700; }
+
+/* ---------------- guild pulse (activity feed) ---------------- */
+.pulse {
+  background: var(--stone);
+  border: 1px solid var(--edge);
+  border-left: 3px solid var(--gold);
+  border-radius: 8px;
+  padding: 0.7rem 0.9rem;
+  margin-bottom: 0.9rem;
+}
+.pulse-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+.pulse-title {
+  font-size: 0.95rem;
+  margin: 0;
+  color: var(--gold-bright);
+}
+.pulse-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.pulse-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.pulse-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  padding: 0.22rem 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.pulse-item:last-child { border-bottom: none; }
+.pulse-ico { flex: 0 0 auto; width: 1.2rem; text-align: center; }
+.pulse-body { flex: 1 1 auto; min-width: 0; }
+.pulse-actor { color: var(--gold-bright); margin-right: 0.3rem; }
+.pulse-text { color: var(--muted); }
+.pulse-subject {
+  color: var(--text);
+  margin-left: 0.3rem;
+  font-style: italic;
+}
+.pulse-when {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
 
 /* class composition chart */
 .classchart {

@@ -54,3 +54,4 @@ helper/helper.exe
 .venv/
 __pycache__/
 *.pyc
+dev.log
