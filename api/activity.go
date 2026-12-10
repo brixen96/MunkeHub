@@ -27,6 +27,7 @@ type pulseItem struct {
 	Actor   string `json:"actor"`
 	Text    string `json:"text"`
 	Subject string `json:"subject"`
+	Ref     string `json:"ref"` // row id (or character name) — lets the UI jump to it
 	At      string `json:"at"`
 }
 
@@ -62,31 +63,31 @@ func activityFeed(c *gin.Context, db *sql.DB) {
 	// Every source is already timestamped in SQLite's "YYYY-MM-DD HH:MM:SS"
 	// format, so a plain lexicographic ORDER BY is correct.
 	q := `
-		SELECT kind, actor, subject, at FROM (
+		SELECT kind, actor, subject, ref, at FROM (
 			SELECT 'journal' AS kind,
 			       COALESCE(NULLIF(character, ''), author) AS actor,
-			       title AS subject, created_at AS at
+			       title AS subject, CAST(id AS TEXT) AS ref, created_at AS at
 			  FROM rp_journals
 			UNION ALL
-			SELECT 'scene', COALESCE(NULLIF(author, ''), participants), title, created_at
+			SELECT 'scene', COALESCE(NULLIF(author, ''), participants), title, CAST(id AS TEXT), created_at
 			  FROM rp_scenes
 			UNION ALL
-			SELECT 'lore', author, title, updated_at
+			SELECT 'lore', author, title, CAST(id AS TEXT), updated_at
 			  FROM rp_lore
 			UNION ALL
-			SELECT 'profile', character, summary, updated_at
+			SELECT 'profile', character, summary, character, updated_at
 			  FROM rp_profiles
 			UNION ALL
-			SELECT 'order', wanted_by, item_name, created_at
+			SELECT 'order', wanted_by, item_name, CAST(id AS TEXT), created_at
 			  FROM orders WHERE item_name NOT LIKE 'LFM: %'
 			UNION ALL
-			SELECT 'lfm', wanted_by, item_name, created_at
+			SELECT 'lfm', wanted_by, item_name, CAST(id AS TEXT), created_at
 			  FROM orders WHERE item_name LIKE 'LFM: %'
 			UNION ALL
-			SELECT 'event', '', title, created_at
+			SELECT 'event', '', title, CAST(id AS TEXT), created_at
 			  FROM events
 			UNION ALL
-			SELECT 'announcement', '', title, created_at
+			SELECT 'announcement', '', title, CAST(id AS TEXT), created_at
 			  FROM announcements
 		)`
 	args := []any{}
@@ -106,8 +107,8 @@ func activityFeed(c *gin.Context, db *sql.DB) {
 
 	items := []pulseItem{}
 	for rows.Next() {
-		var kind, actor, subject, at string
-		if rows.Scan(&kind, &actor, &subject, &at) != nil {
+		var kind, actor, subject, ref, at string
+		if rows.Scan(&kind, &actor, &subject, &ref, &at) != nil {
 			continue
 		}
 		meta, ok := pulseMeta[kind]
@@ -124,6 +125,7 @@ func activityFeed(c *gin.Context, db *sql.DB) {
 			Actor:   strings.TrimSpace(actor),
 			Text:    meta.text,
 			Subject: truncateRunes(strings.TrimSpace(subject), 90),
+			Ref:     ref,
 			At:      sqliteToRFC3339(at),
 		})
 	}

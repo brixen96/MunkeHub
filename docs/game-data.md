@@ -227,6 +227,38 @@ format. `limit` is clamped to 1–200 (bad values fall back to 30).
 
 **Adding a source** = one more `UNION ALL` branch + one entry in `pulseMeta`.
 
+### Clickable rows + filters (v0.8.69)
+
+Each item carries a `ref` — the row id, or the character name for profiles.
+The website uses it to jump to the source:
+
+| kind | `ref` | jump target |
+|---|---|---|
+| `journal` / `scene` / `lore` | row id | Roleplay → Journals / Scenes / Lore |
+| `profile` | character name | Roleplay → Characters |
+| `order` / `lfm` / `event` | row id | Guild Board → Orders / LFM / Events |
+| `announcement` | row id | Announcements |
+
+Every target card carries `data-pulse-ref="<kind>:<ref>"`. Clicking a pulse row
+switches tab + sub-tab, loads the data if needed, then scrolls the card into
+view and flashes it (`.pulse-flash`).
+
+**Filter chips** (`All` / `Roleplay` / `Board` / `News`) are pure client-side
+filtering of the same feed — no extra requests.
+
+**"N new" badge:** the newest item's timestamp is stored in
+`localStorage.munkehub_pulse_seen` when the member leaves the Roster tab.
+Anything newer is highlighted and counted on the next visit.
+
+### ⚠️ Timezone rule (applies site-wide)
+
+SQLite stores UTC as `"YYYY-MM-DD HH:MM:SS"`. **JS parses a bare string like
+that as LOCAL time**, so every relative time was off by the timezone offset.
+The frontend now normalises through `parseServerTime()` (appends `Z` to bare
+timestamps) before `fmtAgo()` / `formatDate()`. Any new endpoint returning a
+raw SQLite timestamp is handled automatically by those two helpers — but if you
+add a *new* date formatter, route it through `parseServerTime()` too.
+
 ---
 
 ## Suggested next steps (by value/effort)

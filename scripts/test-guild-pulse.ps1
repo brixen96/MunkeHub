@@ -64,6 +64,16 @@ foreach ($k in @("journal", "scene", "lore", "profile", "order", "lfm", "event",
 $bad = @($items | Where-Object { -not $_.icon -or -not $_.text })
 Check "every item has icon + text" ($bad.Count -eq 0) "bad=$($bad.Count)"
 
+# Every item must carry a ref so the UI can jump to the source row.
+$noRef = @($items | Where-Object { -not $_.ref })
+Check "every item has a ref" ($noRef.Count -eq 0) "missing=$($noRef.Count)"
+
+# Profile refs are character names; everything else is a numeric row id.
+$prof = $items | Where-Object { $_.kind -eq "profile" } | Select-Object -First 1
+Check "profile ref is the character name" ($prof.ref -eq "Kragor") "got='$($prof.ref)'"
+$jrn = $items | Where-Object { $_.kind -eq "journal" } | Select-Object -First 1
+Check "journal ref is numeric" ($jrn.ref -match '^\d+$') "got='$($jrn.ref)'"
+
 # LFM marker must be stripped from the subject.
 $lfm = $items | Where-Object { $_.kind -eq "lfm" } | Select-Object -First 1
 Check "LFM subject has no 'LFM: ' prefix" ($lfm.subject -eq "Scholomance") "got='$($lfm.subject)'"

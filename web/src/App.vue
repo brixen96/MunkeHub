@@ -362,9 +362,20 @@
           <div class="pulse-head">
             <h2 class="pulse-title">💓 Guild pulse</h2>
             <span class="pulse-sub">latest from the guild</span>
+            <span v-if="pulseNewCount" class="pulse-new" :title="pulseNewCount + ' new since your last visit'">
+              {{ pulseNewCount }} new
+            </span>
+            <div class="pulse-filters">
+              <button v-for="f in pulseFilters" :key="f.key" class="chip sm"
+                      :class="{ active: pulseFilter === f.key }"
+                      @click="pulseFilter = f.key">{{ f.label }}</button>
+            </div>
           </div>
           <ul class="pulse-list">
-            <li v-for="(p, i) in pulse" :key="i" class="pulse-item">
+            <li v-for="(p, i) in pulseShown" :key="p.kind + p.ref + i" class="pulse-item"
+                :class="{ 'is-new': isPulseNew(p) }"
+                :title="'Open in ' + pulseWhere(p)"
+                @click="openPulse(p)">
               <span class="pulse-ico">{{ p.icon }}</span>
               <span class="pulse-body">
                 <b v-if="p.actor" class="pulse-actor">{{ p.actor }}</b>
@@ -374,6 +385,9 @@
               <span class="pulse-when">{{ fmtAgo(p.at) }}</span>
             </li>
           </ul>
+          <p v-if="!pulseShown.length" class="muted small pulse-empty">
+            Nothing in this filter yet.
+          </p>
         </div>
 
         <div class="panel">
@@ -2041,7 +2055,7 @@
           <p v-else-if="announcements.length === 0" class="muted">
             The notice board is empty.
           </p>
-          <article v-for="a in announcements" :key="a.id" class="notice">
+          <article v-for="a in announcements" :key="a.id" class="notice" :data-pulse-ref="'announcement:' + a.id">
             <div class="notice-head">
               <h3>{{ a.title }}</h3>
               <time>{{ formatDate(a.created_at) }}</time>
@@ -2124,7 +2138,7 @@
             </details>
 
             <p v-if="!board.orders.length" class="muted">No orders yet — be the first to ask.</p>
-            <div v-for="o in board.orders" :key="o.id" class="board-card" :class="{ done: o.status === 'done' }">
+            <div v-for="o in board.orders" :key="o.id" class="board-card" :class="{ done: o.status === 'done' }" :data-pulse-ref="'order:' + o.id">
               <div class="bc-main">
                 <b>{{ o.qty }}× {{ o.item_name }}</b>
                 <span v-if="o.wanted_by" class="bc-when">needed by {{ o.wanted_by }}</span>
@@ -2146,7 +2160,7 @@
             <p v-if="!board.lfm || !board.lfm.length" class="muted">
               No groups forming right now — post one from a dungeon quest in the Quests tab.
             </p>
-            <div v-for="o in (board.lfm || [])" :key="o.id" class="board-card" :class="{ done: o.status === 'done' }">
+            <div v-for="o in (board.lfm || [])" :key="o.id" class="board-card" :class="{ done: o.status === 'done' }" :data-pulse-ref="'lfm:' + o.id">
               <div class="bc-main">
                 <b>🏰 {{ o.item_name }}</b>
                 <span v-if="o.note" class="bc-note">{{ o.note }}</span>
@@ -2178,7 +2192,7 @@
             </details>
 
             <p v-if="!board.events.length" class="muted">No events yet — plan the first one.</p>
-            <div v-for="e in board.events" :key="e.id" class="board-card">
+            <div v-for="e in board.events" :key="e.id" class="board-card" :data-pulse-ref="'event:' + e.id">
               <div class="bc-main">
                 <b>{{ e.title }}</b>
                 <span v-if="e.when_text" class="bc-when">🗓 {{ e.when_text }}</span>
@@ -2327,7 +2341,7 @@
             </details>
 
             <p v-if="!rp.profiles.length" class="muted">No profiles yet — write the first one.</p>
-            <div v-for="p in rp.profiles" :key="p.character" class="rp-card">
+            <div v-for="p in rp.profiles" :key="p.character" class="rp-card" :data-pulse-ref="'profile:' + p.character">
               <div class="rp-head">
                 <b>{{ p.character }}</b>
                 <span v-if="p.author && p.author !== p.character" class="bc-note">played by {{ p.author }}</span>
@@ -2383,7 +2397,7 @@
             </details>
 
             <p v-if="!rp.journals.length" class="muted">The journals are blank — first entry wins.</p>
-            <div v-for="j in rp.journals" :key="j.id" class="rp-card">
+            <div v-for="j in rp.journals" :key="j.id" class="rp-card" :data-pulse-ref="'journal:' + j.id">
               <div class="rp-head">
                 <b>{{ j.title }}</b>
                 <span class="bc-when">{{ j.character }}<template v-if="j.author && j.author !== j.character"> · {{ j.author }}</template> · {{ fmtAgo(j.created_at) }}</span>
@@ -2420,7 +2434,7 @@
             </details>
 
             <p v-if="!rp.scenes.length" class="muted">No scenes logged yet — transcribe the first one.</p>
-            <div v-for="s in rp.scenes" :key="s.id" class="rp-card">
+            <div v-for="s in rp.scenes" :key="s.id" class="rp-card" :data-pulse-ref="'scene:' + s.id">
               <div class="rp-head">
                 <b>{{ s.title }}</b>
                 <span class="bc-when">{{ fmtAgo(s.created_at) }}</span>
@@ -2464,7 +2478,7 @@
             </details>
 
             <p v-if="!rp.lore.length" class="muted">The chronicles are empty — write our first lore entry.</p>
-            <div v-for="l in rp.lore" :key="l.id" class="rp-card">
+            <div v-for="l in rp.lore" :key="l.id" class="rp-card" :data-pulse-ref="'lore:' + l.id">
               <div class="rp-head">
                 <span class="rp-cat">{{ l.category }}</span>
                 <b>{{ l.title }}</b>
@@ -2989,7 +3003,9 @@ export default {
       meDash: null, // {character, online, quests, next_quests, bags, ledger, ...}
       meDashError: "",
       meDashFor: "", // character name the current meDash belongs to
-      pulse: [], // guild pulse feed [{kind, icon, actor, text, subject, at}]
+      pulse: [], // guild pulse feed [{kind, icon, actor, text, subject, ref, at}]
+      pulseFilter: "all", // all | rp | board | news
+      pulseSeenAt: "", // newest timestamp seen on the last visit (localStorage)
       posting: false,
       postError: "",
       postOk: false,
@@ -3053,6 +3069,8 @@ export default {
     this.presenceTimer = setInterval(() => this.loadPresence(), 30000);
     this.loadBoard();
     this.loadPulse();
+    // Restore the "last visit" mark so the pulse can show what is new.
+    try { this.pulseSeenAt = localStorage.getItem("munkehub_pulse_seen") || ""; } catch {}
     // Auction House: load the default section (deals) + overview + AI advice.
     this.loadAh();
     this.loadAdvice(false);
@@ -3070,8 +3088,40 @@ export default {
     guestMode() {
       this.loadMeDash();
     },
+    // Leaving the Roster tab = "I have seen the pulse" — remember the newest
+    // item so the next visit can highlight what arrived since.
+    tab(newTab, oldTab) {
+      if (oldTab === "roster" && newTab !== "roster") this.markPulseSeen();
+    },
   },
   computed: {
+    // --- Guild pulse ---------------------------------------------------
+    // Filter chips: RP sources, Board sources, News. "all" shows everything.
+    pulseFilters() {
+      return [
+        { key: "all", label: "All" },
+        { key: "rp", label: "Roleplay" },
+        { key: "board", label: "Board" },
+        { key: "news", label: "News" },
+      ];
+    },
+    pulseShown() {
+      if (this.pulseFilter === "all") return this.pulse;
+      const groups = {
+        rp: ["journal", "scene", "lore", "profile"],
+        board: ["order", "lfm", "event"],
+        news: ["announcement"],
+      };
+      const kinds = groups[this.pulseFilter] || [];
+      return this.pulse.filter((p) => kinds.includes(p.kind));
+    },
+    // How many items are newer than the last visit (drives the "N new" pill).
+    pulseNewCount() {
+      if (!this.pulseSeenAt) return 0;
+      const seen = this.parseServerTime(this.pulseSeenAt);
+      if (!seen) return 0;
+      return this.pulse.filter((p) => this.parseServerTime(p.at) > seen).length;
+    },
     // Does the selected character already have a profile? (form title)
     profileExists() {
       if (!this.rp || !this.rpProfile.character) return false;
@@ -3565,9 +3615,20 @@ export default {
     },
   },
   methods: {
+    // SQLite stores timestamps as "YYYY-MM-DD HH:MM:SS" in UTC, but JS parses
+    // a bare string like that as LOCAL time — which made every "x ago" wrong
+    // by the timezone offset. Normalise to RFC3339 (append Z) before parsing.
+    // RFC3339 strings (already ending in Z or ±hh:mm) pass through untouched.
+    parseServerTime(iso) {
+      if (!iso) return NaN;
+      const s = String(iso);
+      const bare = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(s);
+      return new Date(bare ? s.replace(" ", "T") + "Z" : s).getTime();
+    },
     formatDate(iso) {
       if (!iso) return "";
-      return new Date(iso).toLocaleString();
+      const t = this.parseServerTime(iso);
+      return isNaN(t) ? "" : new Date(t).toLocaleString();
     },
     // --- Guild pulse ---------------------------------------------------
     // Merged "what has the guild been doing" feed. Public, cheap, and
@@ -3579,6 +3640,64 @@ export default {
       } catch {
         this.pulse = [];
       }
+    },
+    // Is this item newer than the last visit? (highlight + "N new" pill)
+    isPulseNew(p) {
+      if (!this.pulseSeenAt) return false;
+      const seen = this.parseServerTime(this.pulseSeenAt);
+      return !!seen && this.parseServerTime(p.at) > seen;
+    },
+    // Remember "now" as the last-seen mark, so the next visit can show what
+    // is new. Called when the member leaves the Roster tab.
+    markPulseSeen() {
+      if (!this.pulse.length) return;
+      const newest = this.pulse[0].at;
+      if (!newest) return;
+      this.pulseSeenAt = newest;
+      try { localStorage.setItem("munkehub_pulse_seen", newest); } catch {}
+    },
+    // Where a pulse item lives — used for the tooltip.
+    pulseWhere(p) {
+      switch (p.kind) {
+        case "journal": return "Roleplay → Journals";
+        case "scene": return "Roleplay → Scenes";
+        case "lore": return "Roleplay → Lore";
+        case "profile": return "Roleplay → Characters";
+        case "order": return "Guild Board → Crafting Orders";
+        case "lfm": return "Guild Board → Looking for group";
+        case "event": return "Guild Board → Events";
+        case "announcement": return "Announcements";
+        default: return "the site";
+      }
+    },
+    // Jump from a pulse row to the thing it describes: switch tab, select the
+    // right sub-tab, load the data, then scroll the matching card into view.
+    async openPulse(p) {
+      const rpKinds = { journal: "journals", scene: "scenes", lore: "lore", profile: "profiles" };
+      const boardKinds = { order: "orders", lfm: "lfm", event: "events" };
+
+      if (rpKinds[p.kind]) {
+        this.tab = "roleplay";
+        this.rpTab = rpKinds[p.kind];
+        if (!this.rp) await this.loadRP();
+      } else if (boardKinds[p.kind]) {
+        this.tab = "board";
+        this.boardTab = boardKinds[p.kind];
+        if (!this.board) await this.loadBoard();
+      } else if (p.kind === "announcement") {
+        this.tab = "news";
+      } else {
+        return;
+      }
+      // Let Vue render the target tab, then scroll to the matching card.
+      this.$nextTick(() => {
+        const el = document.querySelector(`[data-pulse-ref="${p.kind}:${p.ref}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.add("pulse-flash");
+          setTimeout(() => el.classList.remove("pulse-flash"), 1600);
+        }
+      });
     },
     // --- Auction House -------------------------------------------------
     async loadAh() {
@@ -4009,7 +4128,7 @@ export default {
     },
     // "2026-11-19T13:42:12Z" → "12 minutes ago".
     fmtAgo(iso) {
-      const t = new Date(iso).getTime();
+      const t = this.parseServerTime(iso);
       if (!t) return "";
       const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
       if (mins < 1) return "just now";
@@ -6191,6 +6310,7 @@ main {
   align-items: baseline;
   gap: 0.6rem;
   margin-bottom: 0.5rem;
+  flex-wrap: wrap;
 }
 .pulse-title {
   font-size: 0.95rem;
@@ -6202,6 +6322,26 @@ main {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+.pulse-new {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #14131a;
+  background: var(--gold-bright);
+  border-radius: 999px;
+  padding: 0.05rem 0.45rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.pulse-filters {
+  margin-left: auto;
+  display: flex;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+.chip.sm {
+  font-size: 0.7rem;
+  padding: 0.12rem 0.5rem;
 }
 .pulse-list {
   list-style: none;
@@ -6216,10 +6356,17 @@ main {
   align-items: baseline;
   gap: 0.5rem;
   font-size: 0.84rem;
-  padding: 0.22rem 0;
+  padding: 0.22rem 0.3rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.12s;
 }
+.pulse-item:hover { background: rgba(255, 255, 255, 0.05); }
 .pulse-item:last-child { border-bottom: none; }
+.pulse-item.is-new { background: rgba(212, 175, 55, 0.09); }
+.pulse-item.is-new .pulse-when { color: var(--gold-bright); font-weight: 700; }
+.pulse-empty { margin: 0.3rem 0 0; }
 .pulse-ico { flex: 0 0 auto; width: 1.2rem; text-align: center; }
 .pulse-body { flex: 1 1 auto; min-width: 0; }
 .pulse-actor { color: var(--gold-bright); margin-right: 0.3rem; }
@@ -6234,6 +6381,15 @@ main {
   font-size: 0.72rem;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* flash the card a pulse row jumped to */
+.pulse-flash {
+  animation: pulseFlash 1.6s ease-out;
+}
+@keyframes pulseFlash {
+  0%   { box-shadow: 0 0 0 2px var(--gold-bright); background: rgba(212, 175, 55, 0.18); }
+  100% { box-shadow: 0 0 0 0 transparent; background: transparent; }
 }
 
 /* class composition chart */

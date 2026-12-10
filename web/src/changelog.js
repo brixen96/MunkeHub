@@ -2,6 +2,16 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.69",
+    date: "2026-12-10",
+    entries: [
+      "Guild pulse rows are now clickable: click a journal, scene, lore entry, profile, order, LFM group, event or announcement and the site jumps straight to it and flashes the card.",
+      "Filter chips on the pulse: All / Roleplay / Board / News — see only the part of the guild you care about.",
+      "A 'N new' badge highlights everything posted since your last visit, so you can tell at a glance what changed while you were away.",
+      "Fixed every 'x ago' and date on the site: timestamps were being read as local time instead of UTC, so they were off by your timezone offset (a journal written a minute ago showed '1h ago').",
+    ],
+  },
+  {
     version: "0.8.68",
     date: "2026-12-10",
     entries: [
