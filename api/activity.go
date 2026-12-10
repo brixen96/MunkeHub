@@ -42,6 +42,7 @@ var pulseMeta = map[string]struct{ icon, text string }{
 	"lfm":          {"👥", "is looking for more"},
 	"event":        {"📅", "scheduled an event"},
 	"announcement": {"📣", "posted an announcement"},
+	"levelup":      {"⭐", "reached level"},
 }
 
 // activityFeed serves GET /activity?limit=30&since=YYYY-MM-DD HH:MM:SS
@@ -89,6 +90,9 @@ func activityFeed(c *gin.Context, db *sql.DB) {
 			UNION ALL
 			SELECT 'announcement', '', title, CAST(id AS TEXT), created_at
 			  FROM announcements
+			UNION ALL
+			SELECT 'levelup', name, 'level ' || level, CAST(id AS TEXT), at
+			  FROM level_ups
 		)`
 	args := []any{}
 	if since != "" {
@@ -118,6 +122,19 @@ func activityFeed(c *gin.Context, db *sql.DB) {
 		// LFM rows are stored as "LFM: <title>" — strip the marker.
 		if kind == "lfm" {
 			subject = strings.TrimPrefix(subject, "LFM: ")
+		}
+		// Level-ups read better as "reached level 42" than "reached level “level 42”".
+		if kind == "levelup" {
+			items = append(items, pulseItem{
+				Kind:    kind,
+				Icon:    meta.icon,
+				Actor:   strings.TrimSpace(actor),
+				Text:    meta.text + " " + strings.TrimPrefix(subject, "level "),
+				Subject: "",
+				Ref:     ref,
+				At:      sqliteToRFC3339(at),
+			})
+			continue
 		}
 		items = append(items, pulseItem{
 			Kind:    kind,

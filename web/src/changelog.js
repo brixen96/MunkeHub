@@ -2,6 +2,16 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.70",
+    date: "2026-12-10",
+    entries: [
+      "Level-ups now show up in the Guild pulse: 'Kragor reached level 42'. The site remembers each character's level, so it can tell when someone gains one.",
+      "New 'Progress' filter on the pulse, so you can see just the level-ups.",
+      "Clicking a level-up jumps to that character's row in the roster and flashes it.",
+      "The pulse now refreshes itself every minute while you are on the Guild Roster — no need to reload the page. It stops polling when you switch tabs.",
+    ],
+  },
+  {
     version: "0.8.69",
     date: "2026-12-10",
     entries: [

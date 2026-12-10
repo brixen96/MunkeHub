@@ -219,6 +219,7 @@ announcements ─┘
 | `lfm` | 👥 | is looking for more | wanted_by |
 | `event` | 📅 | scheduled an event | — |
 | `announcement` | 📣 | posted an announcement | — |
+| `levelup` | ⭐ | reached level N | character |
 
 **Timestamps** are converted from SQLite's `"YYYY-MM-DD HH:MM:SS"` (UTC) to
 RFC3339 with a `Z` suffix — without that the browser parses the bare string as
@@ -238,6 +239,7 @@ The website uses it to jump to the source:
 | `profile` | character name | Roleplay → Characters |
 | `order` / `lfm` / `event` | row id | Guild Board → Orders / LFM / Events |
 | `announcement` | row id | Announcements |
+| `levelup` | row id | Guild Roster (scrolls to the character row) |
 
 Every target card carries `data-pulse-ref="<kind>:<ref>"`. Clicking a pulse row
 switches tab + sub-tab, loads the data if needed, then scrolls the card into
@@ -249,6 +251,31 @@ filtering of the same feed — no extra requests.
 **"N new" badge:** the newest item's timestamp is stored in
 `localStorage.munkehub_pulse_seen` when the member leaves the Roster tab.
 Anything newer is highlighted and counted on the next visit.
+
+**Auto-refresh (v0.8.70):** while the Roster tab is visible the site polls
+`/activity` every 60s (`startPulseLive` / `stopPulseLive`). The timer is
+started/stopped by the `tab` watcher and skips ticks when `document.hidden`,
+so a background tab costs nothing.
+
+### ⭐ Level-ups (v0.8.70)
+
+The one pulse source that **cannot** be derived: `characters.level` is
+overwritten on every sync, so the old value is gone by the time anyone reads
+it. `upsertChar` therefore reads the previous level *before* the upsert and
+writes a `level_ups` row when a known character gains levels.
+
+```
+level_ups (id, name, realm, level, at)
+```
+
+| Rule | Why |
+|---|---|
+| `prevLevel == 0` → no row | First sighting: nothing to compare against, so a brand-new character does not announce "reached level 42". |
+| `in.Level > prevLevel` → row | Only gains count. A level *down* (deleted/re-created character) logs nothing. |
+| One row per sync | A jump from 40 → 45 logs one row at 45, not five. |
+
+The feed renders it as `⭐ Kragor reached level 42` (no quoted subject — the
+level is part of the sentence).
 
 ### ⚠️ Timezone rule (applies site-wide)
 

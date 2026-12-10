@@ -100,6 +100,41 @@ Check "limit=99999 falls back safely" (@($badLimit.items).Count -le 200)
 $anon = Invoke-RestMethod "$base/activity"
 Check "public read works without a token" (@($anon.items).Count -ge 8)
 
+# --- level-up tracking -----------------------------------------------------
+# A character's level is overwritten on every sync, so the API records a
+# level_ups row when a KNOWN character gains levels. First sighting must NOT
+# produce a level-up (nothing to compare against).
+$charBase = @{
+    name = "Kragor"; last_name = "Doomhammer"; realm = "Forever"; race = "Orc"
+    class = "Warrior"; level = 40; ilvl = 50; professions = ""; prof_levels = ""; gold = 0
+}
+Invoke-RestMethod -Method Post -Uri "$base/characters" -Headers $h -Body ($charBase | ConvertTo-Json) | Out-Null
+$afterFirst = Invoke-RestMethod "$base/activity?limit=50"
+$lv1 = @($afterFirst.items | Where-Object { $_.kind -eq "levelup" })
+Check "first sighting makes no level-up" ($lv1.Count -eq 0) "got=$($lv1.Count)"
+
+# Same level again — still nothing.
+Invoke-RestMethod -Method Post -Uri "$base/characters" -Headers $h -Body ($charBase | ConvertTo-Json) | Out-Null
+$afterSame = Invoke-RestMethod "$base/activity?limit=50"
+Check "same level makes no level-up" (@($afterSame.items | Where-Object { $_.kind -eq "levelup" }).Count -eq 0)
+
+# Level 40 -> 42: exactly one level-up row, reading "reached level 42".
+$charUp = $charBase.Clone(); $charUp.level = 42
+Invoke-RestMethod -Method Post -Uri "$base/characters" -Headers $h -Body ($charUp | ConvertTo-Json) | Out-Null
+$afterUp = Invoke-RestMethod "$base/activity?limit=50"
+$lv2 = @($afterUp.items | Where-Object { $_.kind -eq "levelup" })
+Check "level-up recorded" ($lv2.Count -eq 1) "got=$($lv2.Count)"
+Check "level-up actor is the character" ($lv2[0].actor -eq "Kragor") "got='$($lv2[0].actor)'"
+Check "level-up text reads 'reached level 42'" ($lv2[0].text -eq "reached level 42") "got='$($lv2[0].text)'"
+Check "level-up has no quoted subject" (-not $lv2[0].subject) "got='$($lv2[0].subject)'"
+Check "level-up has a ref" ([bool]$lv2[0].ref)
+
+# A level DOWN (e.g. a deleted/re-created character) must not log anything.
+$charDown = $charBase.Clone(); $charDown.level = 30
+Invoke-RestMethod -Method Post -Uri "$base/characters" -Headers $h -Body ($charDown | ConvertTo-Json) | Out-Null
+$afterDown = Invoke-RestMethod "$base/activity?limit=50"
+Check "level-down makes no level-up" (@($afterDown.items | Where-Object { $_.kind -eq "levelup" }).Count -eq 1) "got=$(@($afterDown.items | Where-Object { $_.kind -eq 'levelup' }).Count)"
+
 Write-Host ""
 if ($fail -eq 0) { Write-Host "ALL CHECKS PASSED" -ForegroundColor Green }
 else { Write-Host "$fail CHECK(S) FAILED" -ForegroundColor Red; exit 1 }

@@ -26,7 +26,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.69"
+const version = "0.8.70"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -510,7 +510,18 @@ func migrate(db *sql.DB) error {
 			at        TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 		CREATE INDEX IF NOT EXISTS idx_chatlog_token ON rp_chatlog (token_id, id DESC);
-		CREATE INDEX IF NOT EXISTS idx_chatlog_at ON rp_chatlog (at);`)
+		CREATE INDEX IF NOT EXISTS idx_chatlog_at ON rp_chatlog (at);
+		-- Level-up history: the one pulse source that cannot be derived from
+		-- current state (a character's level is overwritten on every sync).
+		-- Written by upsertChar when a known character gains levels.
+		CREATE TABLE IF NOT EXISTS level_ups (
+			id     INTEGER PRIMARY KEY AUTOINCREMENT,
+			name   TEXT NOT NULL,
+			realm  TEXT NOT NULL DEFAULT '',
+			level  INTEGER NOT NULL,
+			at     TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE INDEX IF NOT EXISTS idx_levelups_at ON level_ups (at DESC);`)
 	if err != nil {
 		return err
 	}
@@ -926,6 +937,12 @@ func upsertCharacter(c *gin.Context, db *sql.DB) {
 // claim=false for relayed rows: a guild member's character seen through
 // Emil's relay must NOT be re-owned by the relayer.
 func upsertChar(db *sql.DB, tokenID int64, in charIn, claim bool) error {
+	// Read the previous level first: a character's level is overwritten on
+	// every sync, so this is the only moment we can notice a level-up.
+	var prevLevel int
+	_ = db.QueryRow(`SELECT level FROM characters WHERE name = ? AND realm = ?`,
+		in.Name, in.Realm).Scan(&prevLevel)
+
 	_, err := db.Exec(`
 		INSERT INTO characters (token_id, name, last_name, realm, race, class, level, ilvl, bid, professions, prof_levels, gold, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -941,7 +958,18 @@ func upsertChar(db *sql.DB, tokenID int64, in charIn, claim bool) error {
 			updated_at = datetime('now')`,
 		tokenID, in.Name, in.LastName, in.Realm, in.Race, in.Class, in.Level, in.ILvl, in.Bid,
 		in.Professions, in.ProfLevels, in.Gold, claimInt(claim))
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Record a level-up. prevLevel == 0 means this is the first time we see
+	// the character, so there is nothing to compare against — skip it rather
+	// than announcing "reached level 42" for a character we just met.
+	if prevLevel > 0 && in.Level > prevLevel {
+		_, _ = db.Exec(`INSERT INTO level_ups (name, realm, level) VALUES (?, ?, ?)`,
+			in.Name, in.Realm, in.Level)
+	}
+	return nil
 }
 
 func claimInt(b bool) int {

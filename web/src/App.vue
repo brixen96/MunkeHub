@@ -2826,6 +2826,7 @@ export default {
       rosterOnlineOnly: false,
       copiedRoster: false,
       presenceTimer: null,
+      pulseTimer: null,
       stats: null,
       guild: null,
       webVersion: WEB_VERSION,
@@ -3069,6 +3070,7 @@ export default {
     this.presenceTimer = setInterval(() => this.loadPresence(), 30000);
     this.loadBoard();
     this.loadPulse();
+    this.startPulseLive();
     // Restore the "last visit" mark so the pulse can show what is new.
     try { this.pulseSeenAt = localStorage.getItem("munkehub_pulse_seen") || ""; } catch {}
     // Auction House: load the default section (deals) + overview + AI advice.
@@ -3078,6 +3080,7 @@ export default {
   },
   beforeUnmount() {
     if (this.presenceTimer) clearInterval(this.presenceTimer);
+    this.stopPulseLive();
     this.stopGoldLive();
   },
   watch: {
@@ -3092,6 +3095,9 @@ export default {
     // item so the next visit can highlight what arrived since.
     tab(newTab, oldTab) {
       if (oldTab === "roster" && newTab !== "roster") this.markPulseSeen();
+      // Only poll the pulse while the Roster tab is on screen.
+      if (newTab === "roster") this.startPulseLive();
+      else this.stopPulseLive();
     },
   },
   computed: {
@@ -3102,6 +3108,7 @@ export default {
         { key: "all", label: "All" },
         { key: "rp", label: "Roleplay" },
         { key: "board", label: "Board" },
+        { key: "progress", label: "Progress" },
         { key: "news", label: "News" },
       ];
     },
@@ -3111,6 +3118,7 @@ export default {
         rp: ["journal", "scene", "lore", "profile"],
         board: ["order", "lfm", "event"],
         news: ["announcement"],
+        progress: ["levelup"],
       };
       const kinds = groups[this.pulseFilter] || [];
       return this.pulse.filter((p) => kinds.includes(p.kind));
@@ -3641,6 +3649,17 @@ export default {
         this.pulse = [];
       }
     },
+    // Poll the pulse every 60s while the Roster tab is visible, so the feed
+    // stays live without a manual refresh. Cheap: one small public query.
+    startPulseLive() {
+      this.stopPulseLive();
+      this.pulseTimer = setInterval(() => {
+        if (this.tab === "roster" && !document.hidden) this.loadPulse();
+      }, 60000);
+    },
+    stopPulseLive() {
+      if (this.pulseTimer) { clearInterval(this.pulseTimer); this.pulseTimer = null; }
+    },
     // Is this item newer than the last visit? (highlight + "N new" pill)
     isPulseNew(p) {
       if (!this.pulseSeenAt) return false;
@@ -3667,6 +3686,7 @@ export default {
         case "lfm": return "Guild Board → Looking for group";
         case "event": return "Guild Board → Events";
         case "announcement": return "Announcements";
+        case "levelup": return "Guild Roster";
         default: return "the site";
       }
     },
@@ -3686,6 +3706,21 @@ export default {
         if (!this.board) await this.loadBoard();
       } else if (p.kind === "announcement") {
         this.tab = "news";
+      } else if (p.kind === "levelup") {
+        // Level-ups live on the roster: scroll to that character's row.
+        // The row text starts with the expand chevron + online dot, so match
+        // on the character name appearing anywhere in the first cell.
+        this.tab = "roster";
+        this.$nextTick(() => {
+          const row = [...document.querySelectorAll("tr.clickable")]
+            .find((tr) => (tr.querySelector(".char-name")?.innerText || "").includes(p.actor));
+          if (row) {
+            row.scrollIntoView({ behavior: "smooth", block: "center" });
+            row.classList.add("pulse-flash");
+            setTimeout(() => row.classList.remove("pulse-flash"), 1600);
+          }
+        });
+        return;
       } else {
         return;
       }
