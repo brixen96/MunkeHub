@@ -298,3 +298,62 @@ add a *new* date formatter, route it through `parseServerTime()` too.
 | Progress tracker | medium | medium | Needs achievement parsing |
 | Crafting directory | medium | low | Professions field in syncJSON |
 | RP profiles | high (RP server!) | medium | Text fields, officer-editable |
+---
+
+## 🤖 MunkeAI — guild chat assistant (v0.8.71)
+
+`POST /api/v1/ai/chat` — a plain chat endpoint (prose out, not JSON) that
+answers anything about WoW: Forever and about this guild.
+
+```
+browser ──POST /ai/chat {messages[], character?, tailored?}──> API
+                                                                 │
+                                    3-layer grounded system prompt
+                                    1. static game facts (level cap, zones, routes)
+                                    2. live guild data (roster, gold, events, orders)
+                                    3. ONE character's private data (token only)
+                                                                 │
+                                                    OpenRouter (DeepSeek V4.1 Flash)
+                                                                 │
+                                              {reply, model} <────┘
+```
+
+**Model:** `deepseek/deepseek-v4.1-flash-1017` (override: `MUNKEHUB_CHAT_MODEL`).
+**Key:** reuses `adviceKey()` — `OPENROUTER_API_KEY`, falling back to `OPENAI_API_KEY`.
+
+### Grounding layers
+
+| Layer | Source | Who sees it |
+|---|---|---|
+| Game facts | `munkeAIGameFacts()` — level cap 60, prof cap 300, Horde races, Forever zones/dungeons, leveling routes from `leveling.go`, guide links | everyone |
+| Guild data | `munkeAIGuildContext()` — roster (40 chars), professions union, gold total + mount goal, who is online, events, open orders, latest announcements | everyone |
+| Character | `munkeAICharacterContext()` — level, race, class, spec, ilvl, professions, gold, quest log, next unlocks, talent hint, leveling route | **only** when the character is synced under the caller's `token_id` |
+
+### Privacy
+
+- The character block is built with `WHERE name = ? AND token_id = ?`. A token
+  that does not own the character gets **no** private block — verified: a second
+  token asking about "Kragor" was told "no character is attached to this chat".
+- Client-supplied `system` messages are dropped; only `user`/`assistant` pass.
+- The last message must be from the user.
+- History capped at 20 messages / 4000 chars each / 14000 chars total.
+
+### Rate limit
+
+In-memory sliding window: **40 messages per 10 minutes** per token (or per IP
+for guests). Exists to stop a runaway loop burning the OpenRouter key, not to
+police anyone. Verified: 45 rapid requests → 36 × 200, 9 × 429.
+
+### Frontend
+
+New `🤖 MunkeAI` tab. Chat thread with minimal safe markdown (`**bold**`,
+`*italic*`, `` `code` ``, bullet lists) — HTML is escaped first, so the model
+can never inject markup (verified with `<img onerror>` and `<script>` payloads).
+"Tailor answers to <character>" checkbox appears when a character is picked;
+guests get the same assistant without personal context.
+
+### Cost
+
+One call per message. System prompt is ~2–4k input tokens (game facts + guild
+block), plus the conversation. At DeepSeek V4.1 Flash pricing that is a
+fraction of a cent per message — a busy guild day is still pennies.

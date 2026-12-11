@@ -2,6 +2,17 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.71",
+    date: "2026-12-11",
+    entries: [
+      "New tab: 🤖 MunkeAI — a chat assistant you can ask anything about WoW: Forever or the guild. Leveling routes, professions, what to do next, who can craft something, where to farm.",
+      "It knows the live guild: roster, professions, gold, who is online, events and open crafting orders.",
+      "Pick your character in the header and tick 'Tailor answers' — MunkeAI then sees your level, class, spec, professions, quest log, next unlocks and where to level next.",
+      "Guests can use it too, just without the personal character context.",
+      "Powered by DeepSeek V4.1 Flash via OpenRouter. It can be wrong — verify game facts in game.",
+    ],
+  },
+  {
     version: "0.8.70",
     date: "2026-12-10",
     entries: [

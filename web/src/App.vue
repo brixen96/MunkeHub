@@ -140,6 +140,9 @@
         <button :class="{ active: tab === 'gold' }" @click="tab = 'gold'; loadGold(); startGoldLive()">
           Gold
         </button>
+        <button :class="{ active: tab === 'ai' }" @click="tab = 'ai'; loadAIStatus()">
+          🤖 MunkeAI
+        </button>
         <button :class="{ active: tab === 'changelog' }" @click="tab = 'changelog'">
           Changelog
         </button>
@@ -2655,6 +2658,67 @@
         </div>
       </section>
 
+      <!-- ================= MUNKEAI ================= -->
+      <section v-show="tab === 'ai'">
+        <div class="panel ai-panel">
+          <h2 class="panel-title">🤖 MunkeAI</h2>
+          <p class="muted small ai-intro">
+            Ask anything about WoW: Forever or about the guild — leveling routes,
+            professions, what to do next, who can craft something, where to farm.
+            It knows the live roster, professions, gold, events and orders.
+          </p>
+
+          <p v-if="aiStatus && aiStatus.configured === false" class="error">
+            MunkeAI is not configured on the server (OPENROUTER_API_KEY missing).
+          </p>
+
+          <div class="ai-controls">
+            <label class="ai-toggle" v-if="activeCharacter && !guestMode">
+              <input type="checkbox" v-model="aiTailored" />
+              <span>Tailor answers to <b>{{ activeCharName }}</b></span>
+            </label>
+            <span v-else class="muted small">
+              Pick your character in the header to get tailored answers.
+            </span>
+            <button type="button" class="chip sm" v-if="aiMessages.length"
+                    @click="resetAI">New chat</button>
+          </div>
+
+          <div class="ai-thread" ref="aiThread">
+            <div v-if="!aiMessages.length" class="ai-empty">
+              <p class="muted small">Try one of these:</p>
+              <div class="ai-suggest">
+                <button v-for="(s, i) in aiStarters" :key="i" class="chip sm"
+                        @click="askAI(s)">{{ s }}</button>
+              </div>
+            </div>
+            <div v-for="(m, i) in aiMessages" :key="i" class="ai-msg" :class="'ai-' + m.role">
+              <span class="ai-who">{{ m.role === 'user' ? 'You' : 'MunkeAI' }}</span>
+              <div class="ai-bubble" v-html="aiHtml(m.content)"></div>
+            </div>
+            <div v-if="aiLoading" class="ai-msg ai-assistant">
+              <span class="ai-who">MunkeAI</span>
+              <div class="ai-bubble ai-thinking">Thinking…</div>
+            </div>
+          </div>
+
+          <p v-if="aiError" class="error">{{ aiError }}</p>
+
+          <form class="ai-form" @submit.prevent="sendAI">
+            <textarea v-model="aiInput" rows="2"
+                      placeholder="Ask MunkeAI anything… (Enter to send, Shift+Enter for a new line)"
+                      :disabled="aiLoading"
+                      @keydown.enter.exact.prevent="sendAI"></textarea>
+            <button type="submit" :disabled="aiLoading || !aiInput.trim()">
+              {{ aiLoading ? '…' : 'Send' }}
+            </button>
+          </form>
+          <p class="muted small ai-foot">
+            Powered by DeepSeek via OpenRouter. It can be wrong — verify game facts in game.
+          </p>
+        </div>
+      </section>
+
       <!-- ================= CHANGELOG ================= -->
       <section v-show="tab === 'changelog'">
         <div class="panel">
@@ -3007,6 +3071,19 @@ export default {
       pulse: [], // guild pulse feed [{kind, icon, actor, text, subject, ref, at}]
       pulseFilter: "all", // all | rp | board | news
       pulseSeenAt: "", // newest timestamp seen on the last visit (localStorage)
+      // --- MunkeAI chat ---
+      aiMessages: [], // [{role:'user'|'assistant', content}]
+      aiInput: "",
+      aiLoading: false,
+      aiError: "",
+      aiStatus: null, // {configured, model}
+      aiTailored: true, // include my character as context
+      aiStarters: [
+        "Where should I level next?",
+        "What can the guild craft for me?",
+        "How do I make gold at my level?",
+        "What should I spend my talent points on?",
+      ],
       posting: false,
       postError: "",
       postOk: false,
@@ -4778,6 +4855,94 @@ export default {
     },
     copyText(text) {
       if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+    },
+    // --- MunkeAI chat ---------------------------------------------------
+    async loadAIStatus() {
+      if (this.aiStatus) return;
+      try {
+        this.aiStatus = await api.aiStatus();
+      } catch {
+        this.aiStatus = { configured: false };
+      }
+    },
+    resetAI() {
+      this.aiMessages = [];
+      this.aiError = "";
+      this.aiInput = "";
+    },
+    askAI(text) {
+      this.aiInput = text;
+      this.sendAI();
+    },
+    async sendAI() {
+      const q = this.aiInput.trim();
+      if (!q || this.aiLoading) return;
+      this.aiError = "";
+      this.aiMessages.push({ role: "user", content: q });
+      this.aiInput = "";
+      this.aiLoading = true;
+      this.scrollAI();
+      try {
+        const r = await api.aiChat(
+          this.aiMessages,
+          this.postToken,
+          this.aiTailored && !this.guestMode ? this.activeCharacter : "",
+          this.aiTailored && !this.guestMode
+        );
+        this.aiMessages.push({ role: "assistant", content: r.reply });
+      } catch (e) {
+        this.aiError = (e && e.message) || "MunkeAI could not answer — try again.";
+        // Drop the unanswered question so a retry does not duplicate it.
+        this.aiMessages.pop();
+        this.aiInput = q;
+      } finally {
+        this.aiLoading = false;
+        this.scrollAI();
+      }
+    },
+    scrollAI() {
+      this.$nextTick(() => {
+        const el = this.$refs.aiThread;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    },
+    // Minimal, safe markdown for AI replies: escape HTML first, then allow
+    // **bold**, *italic*, `code`, bullet lines and line breaks. No links, no
+    // raw HTML — the model's text can never inject markup.
+    aiHtml(text) {
+      const esc = (s) =>
+        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const lines = esc(String(text || "")).split("\n");
+      const out = [];
+      let inList = false;
+      const inline = (s) =>
+        s
+          .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+          .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>")
+          .replace(/`([^`]+)`/g, "<code>$1</code>");
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+        if (bullet) {
+          if (!inList) {
+            out.push("<ul>");
+            inList = true;
+          }
+          out.push("<li>" + inline(bullet[1]) + "</li>");
+          continue;
+        }
+        if (inList) {
+          out.push("</ul>");
+          inList = false;
+        }
+        if (line.trim() === "") {
+          out.push("<br>");
+        } else {
+          out.push("<p>" + inline(line) + "</p>");
+        }
+      }
+      if (inList) out.push("</ul>");
+      return out.join("");
     },
     // AI writes a COMPLETE profile from the character's game data — shown as
     // a preview the member can read, tweak and accept (they are new to RP).
@@ -8727,6 +8892,157 @@ details[open] > summary.guide-h4::after {
   color: var(--muted);
   border-top: 1px solid var(--edge);
   padding-top: 0.6rem;
+}
+
+/* ---------------- MunkeAI chat ---------------- */
+.ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.ai-intro {
+  margin: 0;
+  max-width: 70ch;
+}
+.ai-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+}
+.ai-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.84rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+.ai-toggle input {
+  accent-color: var(--gold);
+}
+.ai-toggle b {
+  color: var(--gold-bright);
+}
+.ai-thread {
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 0.8rem;
+  min-height: 220px;
+  max-height: 52vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.ai-empty {
+  margin: auto 0;
+  text-align: center;
+}
+.ai-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  justify-content: center;
+  margin-top: 0.5rem;
+}
+.ai-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  max-width: 88%;
+}
+.ai-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.ai-assistant {
+  align-self: flex-start;
+}
+.ai-who {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.ai-bubble {
+  background: #1c1a22;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: 0.55rem 0.8rem;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.ai-bubble p {
+  margin: 0 0 0.45rem;
+}
+.ai-bubble p:last-child {
+  margin-bottom: 0;
+}
+.ai-bubble ul {
+  margin: 0.2rem 0 0.5rem;
+  padding-left: 1.2rem;
+}
+.ai-bubble li {
+  margin: 0.15rem 0;
+}
+.ai-bubble code {
+  background: #0f0e13;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  padding: 0.05rem 0.3rem;
+  font-size: 0.85em;
+}
+.ai-bubble b {
+  color: var(--gold-bright);
+}
+.ai-user .ai-bubble {
+  background: #2a2416;
+  border-color: var(--gold);
+  color: #f3e6c4;
+}
+.ai-thinking {
+  color: var(--muted);
+  font-style: italic;
+}
+.ai-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+.ai-form textarea {
+  flex: 1;
+  background: #14131a;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 0.5rem 0.75rem;
+  resize: vertical;
+}
+.ai-form textarea:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+.ai-form button {
+  background: linear-gradient(180deg, #d9b45c, #a8842f);
+  border: 1px solid var(--gold);
+  border-radius: 6px;
+  color: #1a1508;
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 0.55rem 1.3rem;
+  cursor: pointer;
+}
+.ai-form button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ai-foot {
+  margin: 0;
 }
 
 /* ---------------- misc ---------------- */

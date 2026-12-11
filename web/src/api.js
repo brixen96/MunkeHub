@@ -49,7 +49,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.70";
+export const WEB_VERSION = "0.8.71";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -236,6 +236,22 @@ export const api = {
     fetch(`/api/v1/me/dashboard?name=${encodeURIComponent(name)}`, {
       headers: { Authorization: `Bearer ${token}` },
     }).then((r) => r.json()),
+  // MunkeAI: the guild chat assistant. Works without a token (game questions);
+  // a token + tailored=true adds the member's own character as context.
+  aiStatus: () => get("/ai/status"),
+  aiChat: (messages, token, character, tailored) =>
+    fetch("/api/v1/ai/chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ messages, character, tailored }),
+    }).then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `AI request failed: ${res.status}`);
+      return data;
+    }),
   // Guild watchlist (⭐) — friends-only site, no auth by design.
   ahWatchlist: () => get("/ah/watchlist"),
   ahWatchAdd: (id) =>

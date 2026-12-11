@@ -26,7 +26,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.70"
+const version = "0.8.71"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -201,6 +201,12 @@ func main() {
 		// "Your character" dashboard: one call with everything about MY
 		// character (level, XP, quests, bags, gold, unlocks, route).
 		api.GET("/me/dashboard", requireToken(db), func(c *gin.Context) { meDashboard(c, db) })
+
+		// MunkeAI: the guild chat assistant. Public (guests may ask about the
+		// game), but a member token unlocks tailored answers about their own
+		// character. Rate-limited per token/IP.
+		api.GET("/ai/status", func(c *gin.Context) { munkeAIStatus(c) })
+		api.POST("/ai/chat", optionalToken(db), func(c *gin.Context) { munkeAIChat(c, db) })
 
 		// Weekly AI digest preview (auto-posts on Sundays via the poller)
 		api.GET("/ah/digest", func(c *gin.Context) { ahDigestHandler(c, db) })
@@ -661,6 +667,22 @@ func requireToken(db *sql.DB) gin.HandlerFunc {
 			return
 		}
 		c.Set("tokenID", id)
+		c.Next()
+	}
+}
+
+// optionalToken sets tokenID when a valid member Bearer token is present but
+// never rejects the request. Used by endpoints that work for guests too but
+// get better when we know who is asking (MunkeAI).
+func optionalToken(db *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
+			tok := strings.TrimPrefix(h, "Bearer ")
+			var id int64
+			if err := db.QueryRow(`SELECT id FROM tokens WHERE token = ?`, tok).Scan(&id); err == nil {
+				c.Set("tokenID", id)
+			}
+		}
 		c.Next()
 	}
 }
