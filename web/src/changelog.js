@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.72",
+    date: "2026-12-12",
+    entries: [
+      "MunkeAI is now a floating chat window in the bottom-right corner instead of its own tab. Press the 🤖 button to open it, and keep browsing any tab while you talk to it.",
+      "The window remembers your conversation when you close and reopen it, and shows a red badge when a reply arrives while it is closed.",
+      "On phones the window becomes a full-width sheet so it stays readable.",
+    ],
+  },
+  {
     version: "0.8.71",
     date: "2026-12-11",
     entries: [

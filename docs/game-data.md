@@ -346,10 +346,21 @@ police anyone. Verified: 45 rapid requests → 36 × 200, 9 × 429.
 
 ### Frontend
 
-New `🤖 MunkeAI` tab. Chat thread with minimal safe markdown (`**bold**`,
-`*italic*`, `` `code` ``, bullet lists) — HTML is escaped first, so the model
-can never inject markup (verified with `<img onerror>` and `<script>` payloads).
-"Tailor answers to <character>" checkbox appears when a character is picked;
+**Floating chat window (v0.8.72)** — a 🤖 button fixed in the bottom-right
+corner opens a chat panel above it. It is *not* a tab, so you can keep
+browsing any page while talking to the AI.
+
+| Piece | Behaviour |
+|---|---|
+| `.ai-fab` | Fixed bottom-right button. Shows ✕ when open, 🤖 when closed. |
+| `.ai-fab-badge` | Red counter when a reply arrives while the window is closed. Cleared on open. |
+| `.ai-window` | Fixed panel above the button. Conversation survives close/reopen (state lives in the component, not the DOM). |
+| Mobile (`≤640px`) | Window becomes a full-width sheet; FAB shrinks and tucks in. |
+
+Chat thread uses minimal safe markdown (`**bold**`, `*italic*`, `` `code` ``,
+bullet lists) — HTML is escaped first, so the model can never inject markup
+(verified with `<img onerror>` and `<script>` payloads).
+"Tailor to <character>" checkbox appears when a character is picked;
 guests get the same assistant without personal context.
 
 ### Cost
