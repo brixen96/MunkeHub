@@ -2718,10 +2718,11 @@
       </main>
 
     <!-- ================= MUNKEAI (floating chat) ================= -->
-    <button class="ai-fab" :class="{ open: aiOpen }" @click="toggleAI"
-            :title="aiOpen ? 'Close MunkeAI' : 'Ask MunkeAI'">
-      <span class="ai-fab-ico">{{ aiOpen ? '✕' : '🤖' }}</span>
-      <span v-if="!aiOpen && aiUnread" class="ai-fab-badge">{{ aiUnread }}</span>
+    <!-- The button hides while the window is open — the window's own —
+         button closes it, so the two never overlap. -->
+    <button v-if="!aiOpen" class="ai-fab" @click="toggleAI" title="Ask MunkeAI">
+      <span class="ai-fab-ico">🤖</span>
+      <span v-if="aiUnread" class="ai-fab-badge">{{ aiUnread }}</span>
     </button>
 
     <div v-if="aiOpen" class="ai-window" role="dialog" aria-label="MunkeAI chat">
@@ -2731,7 +2732,8 @@
         <span class="ai-win-tools">
           <button type="button" class="ai-win-btn" v-if="aiMessages.length"
                   title="Start a new chat" @click="resetAI">⟲</button>
-          <button type="button" class="ai-win-btn" title="Minimise" @click="aiOpen = false">—</button>
+          <button type="button" class="ai-win-btn ai-win-close" title="Close MunkeAI"
+                  @click="aiOpen = false">✕</button>
         </span>
       </div>
 
@@ -9063,17 +9065,17 @@ details[open] > summary.guide-h4::after {
 .ai-window {
   position: fixed;
   right: 1.4rem;
-  bottom: 5.4rem;
+  bottom: 1.4rem;
   z-index: 901;
-  width: min(24rem, calc(100vw - 2rem));
-  max-height: min(32rem, calc(100vh - 8rem));
+  width: min(28rem, calc(100vw - 2rem));
+  height: min(38rem, calc(100vh - 2.8rem));
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
   background: #191712;
   border: 1px solid var(--gold);
   border-radius: 12px;
-  padding: 0.75rem;
+  padding: 0.85rem;
   box-shadow: 0 14px 44px rgba(0, 0, 0, 0.7);
 }
 .ai-win-head {
@@ -9113,6 +9115,10 @@ details[open] > summary.guide-h4::after {
   border-color: var(--gold);
   color: var(--gold-bright);
 }
+.ai-win-close:hover {
+  border-color: #ff6b6b;
+  color: #ff6b6b;
+}
 .ai-win-err {
   margin: 0;
   font-size: 0.8rem;
@@ -9129,8 +9135,8 @@ details[open] > summary.guide-h4::after {
   background: #14131a;
   border: 1px solid var(--edge);
   border-radius: 8px;
-  padding: 0.7rem;
-  min-height: 12rem;
+  padding: 0.8rem;
+  min-height: 10rem;
   flex: 1;
   overflow-y: auto;
   display: flex;
@@ -9336,9 +9342,9 @@ footer {
   .ai-window {
     right: 0.5rem;
     left: 0.5rem;
-    bottom: 4.4rem;
+    bottom: 0.5rem;
     width: auto;
-    max-height: calc(100vh - 6rem);
+    height: calc(100vh - 1rem);
   }
 
   /* table → stacked cards */

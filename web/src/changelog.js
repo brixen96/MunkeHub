@@ -2,6 +2,14 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.74",
+    date: "2026-12-12",
+    entries: [
+      "The MunkeAI chat window is bigger now — more room to read long answers without scrolling.",
+      "The floating 🤖 button hides while the chat is open, so it no longer sits on top of the window. Use the ✕ in the window's header to close it.",
+    ],
+  },
+  {
     version: "0.8.73",
     date: "2026-12-12",
     entries: [
