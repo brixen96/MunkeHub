@@ -49,7 +49,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.72";
+export const WEB_VERSION = "0.8.73";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),
@@ -239,6 +239,9 @@ export const api = {
   // MunkeAI: the guild chat assistant. Works without a token (game questions);
   // a token + tailored=true adds the member's own character as context.
   aiStatus: () => get("/ai/status"),
+  // Item + quest name suggestions for the chat box (public).
+  aiAutocomplete: (q, limit = 8) =>
+    get(`/ai/autocomplete?q=${encodeURIComponent(q)}&limit=${limit}`),
   aiChat: (messages, token, character, tailored) =>
     fetch("/api/v1/ai/chat", {
       method: "POST",

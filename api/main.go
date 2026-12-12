@@ -26,7 +26,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.72"
+const version = "0.8.73"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
@@ -207,6 +207,8 @@ func main() {
 		// character. Rate-limited per token/IP.
 		api.GET("/ai/status", func(c *gin.Context) { munkeAIStatus(c) })
 		api.POST("/ai/chat", optionalToken(db), func(c *gin.Context) { munkeAIChat(c, db) })
+		// MunkeAI autocomplete: item + quest names as you type (public).
+		api.GET("/ai/autocomplete", func(c *gin.Context) { aiAutocomplete(c, db) })
 
 		// Weekly AI digest preview (auto-posts on Sundays via the poller)
 		api.GET("/ah/digest", func(c *gin.Context) { ahDigestHandler(c, db) })

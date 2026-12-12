@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.73",
+    date: "2026-12-12",
+    entries: [
+      "MunkeAI now autocompletes item and quest names as you type. Start typing 'Benedi' and it offers 'Benediction' — press Tab or click to accept.",
+      "It suggests items from the auction house catalog, quests from every synced quest log, and item names people asked for on the Guild Board.",
+      "Arrow keys move through the list, Tab or Enter accepts, Escape closes it. Only the word you are typing is replaced, so the rest of your sentence stays.",
+    ],
+  },
+  {
     version: "0.8.72",
     date: "2026-12-12",
     entries: [

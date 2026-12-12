@@ -2770,10 +2770,26 @@
       </div>
 
       <form class="ai-form" @submit.prevent="sendAI">
-        <textarea v-model="aiInput" rows="1"
-                  placeholder="Ask MunkeAI… (Enter to send)"
-                  :disabled="aiLoading"
-                  @keydown.enter.exact.prevent="sendAI"></textarea>
+        <div class="ai-input-wrap">
+          <textarea v-model="aiInput" rows="1"
+                    ref="aiInput"
+                    placeholder="Ask MunkeAI… (Enter to send)"
+                    :disabled="aiLoading"
+                    @input="onAIInput"
+                    @keydown="onAIKeydown"
+                    @keydown.enter.exact.prevent="sendAI"
+                    @blur="closeAISuggest"></textarea>
+          <!-- item / quest autocomplete -->
+          <ul v-if="aiSuggest.length" class="ai-suggest-list">
+            <li v-for="(s, i) in aiSuggest" :key="s.kind + s.name"
+                class="ai-suggest-item" :class="{ active: i === aiSuggestIdx }"
+                @mousedown.prevent="pickAISuggest(s)">
+              <span class="ai-sg-ico">{{ s.kind === 'quest' ? '❗' : '📦' }}</span>
+              <span class="ai-sg-name">{{ s.name }}</span>
+              <span class="ai-sg-sub">{{ s.sub }}</span>
+            </li>
+          </ul>
+        </div>
         <button type="submit" :disabled="aiLoading || !aiInput.trim()">
           {{ aiLoading ? '…' : 'Send' }}
         </button>
@@ -3079,6 +3095,11 @@ export default {
       aiError: "",
       aiStatus: null, // {configured, model}
       aiTailored: true, // include my character as context
+      // Autocomplete: item/quest names as you type.
+      aiSuggest: [], // [{name, kind, id, icon, quality, sub}]
+      aiSuggestIdx: -1, // keyboard highlight
+      aiSuggestTimer: null, // debounce
+      aiSuggestFor: "", // the word the current suggestions belong to
       aiStarters: [
         "Where should I level next?",
         "What can the guild craft for me?",
@@ -4879,6 +4900,87 @@ export default {
       this.aiError = "";
       this.aiInput = "";
       this.aiUnread = 0;
+      this.closeAISuggest();
+    },
+    // --- autocomplete for item / quest names ----------------------------
+    // The word under the cursor is what we look up. Typing "Benedi" suggests
+    // "Benediction"; picking it replaces just that word, leaving the rest of
+    // the sentence intact.
+    aiCurrentWord() {
+      const el = this.$refs.aiInput;
+      const text = this.aiInput || "";
+      const caret = el && typeof el.selectionStart === "number"
+        ? el.selectionStart : text.length;
+      const before = text.slice(0, caret);
+      const m = before.match(/[A-Za-z0-9'’\-]+$/);
+      if (!m) return { word: "", start: caret, end: caret };
+      const word = m[0];
+      const start = caret - word.length;
+      // extend to the end of the word (caret may be mid-word)
+      const after = text.slice(caret).match(/^[A-Za-z0-9'’\-]*/);
+      const end = caret + (after ? after[0].length : 0);
+      return { word, start, end };
+    },
+    onAIInput() {
+      if (this.aiSuggestTimer) clearTimeout(this.aiSuggestTimer);
+      const { word } = this.aiCurrentWord();
+      if (word.length < 2) {
+        this.closeAISuggest();
+        return;
+      }
+      // Already showing suggestions for this exact word — keep them.
+      if (word === this.aiSuggestFor && this.aiSuggest.length) return;
+      this.aiSuggestTimer = setTimeout(() => this.fetchAISuggest(word), 180);
+    },
+    async fetchAISuggest(word) {
+      try {
+        const r = await api.aiAutocomplete(word);
+        // Ignore a stale response if the user kept typing.
+        if (this.aiCurrentWord().word !== word) return;
+        this.aiSuggest = (r && r.suggestions) || [];
+        this.aiSuggestIdx = -1;
+        this.aiSuggestFor = word;
+      } catch {
+        this.aiSuggest = [];
+      }
+    },
+    closeAISuggest() {
+      if (this.aiSuggestTimer) clearTimeout(this.aiSuggestTimer);
+      this.aiSuggest = [];
+      this.aiSuggestIdx = -1;
+      this.aiSuggestFor = "";
+    },
+    onAIKeydown(e) {
+      if (!this.aiSuggest.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        this.aiSuggestIdx = (this.aiSuggestIdx + 1) % this.aiSuggest.length;
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        this.aiSuggestIdx =
+          this.aiSuggestIdx <= 0 ? this.aiSuggest.length - 1 : this.aiSuggestIdx - 1;
+      } else if (e.key === "Tab" || (e.key === "Enter" && this.aiSuggestIdx >= 0)) {
+        e.preventDefault();
+        this.pickAISuggest(this.aiSuggest[this.aiSuggestIdx >= 0 ? this.aiSuggestIdx : 0]);
+      } else if (e.key === "Escape") {
+        this.closeAISuggest();
+      }
+    },
+    pickAISuggest(s) {
+      if (!s) return;
+      const { start, end } = this.aiCurrentWord();
+      const text = this.aiInput || "";
+      this.aiInput = text.slice(0, start) + s.name + text.slice(end);
+      this.closeAISuggest();
+      // Put the caret right after the inserted name.
+      this.$nextTick(() => {
+        const el = this.$refs.aiInput;
+        if (el) {
+          const pos = start + s.name.length;
+          el.focus();
+          el.setSelectionRange(pos, pos);
+        }
+      });
     },
     askAI(text) {
       this.aiInput = text;
@@ -9124,6 +9226,56 @@ details[open] > summary.guide-h4::after {
   display: flex;
   gap: 0.4rem;
   align-items: flex-end;
+}
+.ai-input-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+}
+.ai-suggest-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 0.3rem);
+  margin: 0;
+  padding: 0.25rem;
+  list-style: none;
+  background: #1c1a22;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  max-height: 13rem;
+  overflow-y: auto;
+  z-index: 5;
+}
+.ai-suggest-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.3rem 0.45rem;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+.ai-suggest-item:hover,
+.ai-suggest-item.active {
+  background: rgba(200, 164, 77, 0.16);
+}
+.ai-sg-ico {
+  flex: none;
+  font-size: 0.75rem;
+}
+.ai-sg-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ai-sg-sub {
+  margin-left: auto;
+  flex: none;
+  font-size: 0.68rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 .ai-form textarea {
   flex: 1;

@@ -363,6 +363,25 @@ bullet lists) — HTML is escaped first, so the model can never inject markup
 "Tailor to <character>" checkbox appears when a character is picked;
 guests get the same assistant without personal context.
 
+### Autocomplete (v0.8.73)
+
+`GET /api/v1/ai/autocomplete?q=benedi&limit=8` (public) suggests item and
+quest names while you type in the chat box.
+
+| Source | What it gives |
+|---|---|
+| `ah_cache` `items:%` | every tradeable item the auction poller has seen (name, id, icon, quality, subclass) |
+| `quest_logs` | every quest title synced by any character (name, id) |
+| `orders` | item names people asked for on the Guild Board |
+
+**Ranking:** exact prefix → word-start prefix → contains; ties broken by
+shorter name first. So `benedi` gives `Benediction`, `Benedict's Boots`,
+`Benediction of the Light`, then `Staff of Benediction`.
+
+**Frontend:** the word under the caret is looked up (debounced 180 ms, min 2
+chars). Arrow keys move, Tab/Enter accepts, Escape closes, click accepts.
+Only that word is replaced — the rest of the sentence is untouched.
+
 ### Cost
 
 One call per message. System prompt is ~2–4k input tokens (game facts + guild
