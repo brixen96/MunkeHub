@@ -49,7 +49,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.74";
+export const WEB_VERSION = "0.8.75";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),

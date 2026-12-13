@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -192,26 +193,46 @@ func ahSniperSeen(c *gin.Context, db *sql.DB) {
 // ahSniperWanted serves GET /gold/sniper/ids — the item ids the helper should
 // inject into the addon's snipeWanted (gold-alerts + watchlist). The addon
 // polls these with the cheap browse API while the AH window is open.
+//
+// "targets" carries the alert price in COPPER (0 = watch only, no alert) so
+// the addon can flash an in-game toast when a watched item drops under it.
 func ahSniperWanted(c *gin.Context, db *sql.DB) {
-	seen := map[int64]bool{}
-	q := `SELECT item_id FROM gold_alerts
-		UNION
-		SELECT item_id FROM ah_watchlist`
-	rows, err := db.Query(q)
+	targets := map[int64]int64{}
+	rows, err := db.Query(`SELECT item_id, target FROM gold_alerts`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	defer rows.Close()
-	ids := []int64{}
 	for rows.Next() {
 		var id int64
-		if rows.Scan(&id) == nil && id > 0 && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+		var target float64
+		if rows.Scan(&id, &target) == nil && id > 0 {
+			targets[id] = int64(math.Round(target * 10000)) // gold -> copper
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"ids": ids})
+	rows.Close()
+
+	rows, err = db.Query(`SELECT item_id FROM ah_watchlist`)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil && id > 0 {
+			if _, ok := targets[id]; !ok {
+				targets[id] = 0 // watch only
+			}
+		}
+	}
+	rows.Close()
+
+	ids := make([]int64, 0, len(targets))
+	for id := range targets {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	c.JSON(http.StatusOK, gin.H{"ids": ids, "targets": targets})
 }
 
 // --- AI appraisal -----------------------------------------------------------

@@ -387,3 +387,74 @@ Only that word is replaced — the rest of the sentence is untouched.
 One call per message. System prompt is ~2–4k input tokens (game facts + guild
 block), plus the conversation. At DeepSeek V4.1 Flash pricing that is a
 fraction of a cent per message — a busy guild day is still pennies.
+
+---
+
+## 🎒 In-game addon UI (v0.8.54)
+
+Three things the addon now shows *inside* the game, all built from data it
+already had.
+
+### Guild roster window — `/mh roster`
+
+The addon already receives every guild member's stats through the relay
+(`CHAT_MSG_ADDON` → `relayMap` → `relayJSON`). This window parses that JSON
+and lists the guild.
+
+| Column | Source field |
+|---|---|
+| Name (+ surname) | `name`, `last_name` |
+| Lvl | `level` |
+| Class | `class` |
+| Professions | `professions` |
+| Gold | `gold` (copper → `12g 40s`) |
+| iLvl | `ilvl` |
+
+Click any column header to sort (click again to reverse). The window refreshes
+live when a new relay message arrives while it is open. Rows are pooled and
+reused, so a 50-member guild costs 50 frames, not 50 per refresh.
+
+**Parser note:** `ParseRelayEntry()` is a real scanner, not a `gmatch` on
+`[^,}]+` — a naive pattern breaks on `"professions":"Tailoring,Enchanting"`
+because the value itself contains a comma.
+
+### Minimap button
+
+| Action | Result |
+|---|---|
+| Left-click | Guild roster window |
+| Right-click | Auction house scan window |
+| Drag | Moves around the minimap ring; the angle is saved in `minimapAngle` |
+
+### Sniper alert toast (in game)
+
+The website's gold alerts already had a target price. Now the helper passes
+that target to the addon, and the addon flashes a toast + plays a sound when a
+watched item's live price drops to or under it.
+
+```
+website gold alert (target, gold)
+        │
+        ▼
+GET /gold/sniper/ids  →  {ids:[…], targets:{id: copper}}
+        │
+        ▼
+helper injectSnipeWanted()  →  SavedVariables snipeWanted + snipeTargets
+        │  (only while WoW is closed — the file must not be touched live)
+        ▼
+addon PollSnipe() → browse results → CheckSnipeAlert(id, price)
+        │
+        ▼
+toast + sound (once per item per 5 min)
+```
+
+| Piece | Detail |
+|---|---|
+| `snipeTargets` | `id → copper` (0 = watch only, no toast). Injected by the helper. |
+| `CheckSnipeAlert()` | Fires when `price <= target`; cooldown `SNIPE_ALERT_COOLDOWN` = 300 s per item. |
+| Toast | `.MunkeHubSnipeToast` frame, top-centre, auto-hides after 8 s. |
+| Sound | `PlaySound(8959)` (checkbox-on), pcall-guarded. |
+
+**API change:** `GET /gold/sniper/ids` now returns `targets` alongside `ids`.
+Targets are converted gold → copper (`math.Round(target * 10000)`) so the addon
+compares in the same unit as `buyoutAmount`.

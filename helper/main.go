@@ -46,7 +46,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.4"
+const version = "0.8.5"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -524,7 +524,8 @@ func injectSnipeWanted(apiURL, token, path string) {
 		return
 	}
 	var out struct {
-		IDs []int64 `json:"ids"`
+		IDs     []int64          `json:"ids"`
+		Targets map[string]int64 `json:"targets"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		logf("snipe: bad ids payload: %v", err)
@@ -542,6 +543,16 @@ func injectSnipeWanted(apiURL, token, path string) {
 	}
 	b.WriteString("}")
 
+	// targets: id -> alert price in copper (0 = watch only, no toast)
+	var t strings.Builder
+	t.WriteString("{")
+	for id, copper := range out.Targets {
+		if copper > 0 {
+			fmt.Fprintf(&t, "[%s]=%d,", id, copper)
+		}
+	}
+	t.WriteString("}")
+
 	content, err := os.ReadFile(path)
 	if err != nil {
 		logf("snipe: read SavedVariables failed: %v", err)
@@ -550,6 +561,17 @@ func injectSnipeWanted(apiURL, token, path string) {
 	re := regexp.MustCompile(`\[?"snipeWanted"?\]\s*=\s*\{[^}]*\}`)
 	repl := fmt.Sprintf(`["snipeWanted"] = %s`, b.String())
 	updated := re.ReplaceAll(content, []byte(repl))
+
+	// snipeTargets: same trick, separate key so the addon can read both
+	tre := regexp.MustCompile(`\[?"snipeTargets"?\]\s*=\s*\{[^}]*\}`)
+	trepl := fmt.Sprintf(`["snipeTargets"] = %s`, t.String())
+	if tre.Match(updated) {
+		updated = tre.ReplaceAll(updated, []byte(trepl))
+	} else {
+		// no line yet — append after the snipeWanted line we just wrote
+		updated = bytes.Replace(updated, []byte(repl), []byte(repl+"\n"+trepl), 1)
+	}
+
 	if string(updated) == string(content) {
 		debugf("snipe: wanted ids unchanged (%d)", len(out.IDs))
 		return // nothing changed (no snipeWanted line yet, or same ids)
@@ -558,7 +580,7 @@ func injectSnipeWanted(apiURL, token, path string) {
 		logf("snipe: write failed: %v", err)
 		return
 	}
-	logf("snipe: injected %d wanted ids", len(out.IDs))
+	logf("snipe: injected %d wanted ids (%d with targets)", len(out.IDs), len(out.Targets))
 }
 
 // startTokenServer serves the member's token on 127.0.0.1 so the MunkeHub

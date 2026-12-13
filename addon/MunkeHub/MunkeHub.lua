@@ -1,4 +1,4 @@
--- MunkeHub v0.8.52 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.54 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -25,12 +25,39 @@ local defaults = {
     snipeJSON = "",  -- live browse-poll prices for watched items (helper path ONLY)
     snipeAt = 0,     -- last snipe poll (time())
     snipeWanted = {}, -- item ids to snipe (helper injects while WoW is closed)
+    snipeTargets = {}, -- id -> alert price in copper (helper injects; 0 = watch only)
     ahOpen = false,  -- is the in-game AH window open right now? (helper reads)
     chatlog = true,  -- keep WoW chat logging on (helper tails it for the AI RP coach)
+    minimapAngle = 220, -- minimap button position (degrees)
 }
 
 local function Print(msg)
     print("|cff00ff96MunkeHub|r " .. tostring(msg))
+end
+
+-- Forward declarations (defined further down, used by earlier handlers)
+local RosterWindow
+
+-- copper -> "12g 40s 3c" (drops zero parts)
+local function fmtGold(copper)
+    copper = tonumber(copper) or 0
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    if g > 0 then return string.format("%dg %02ds", g, s) end
+    if s > 0 then return string.format("%ds %02dc", s, c) end
+    return string.format("%dc", c)
+end
+
+-- item name by id (C_Item in Forever, bare global as fallback)
+local function ItemName(id)
+    if not id then return nil end
+    local ok, name = pcall(function()
+        if C_Item and C_Item.GetItemInfo then return C_Item.GetItemInfo(id) end
+        if GetItemInfo then return GetItemInfo(id) end
+    end)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    return nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -764,6 +791,65 @@ end)
 -- ---------------------------------------------------------------------------
 local SNIPE_POLL = 60             -- seconds between live polls (cheap query)
 
+-- ---------------------------------------------------------------------------
+-- Sniper alert toast: when a watched item's live price drops to or under the
+-- alert target the website set, flash a toast + play a sound. The target
+-- comes from the helper (snipeTargets, copper). One toast per item per
+-- SNIPE_ALERT_COOLDOWN so a cheap listing does not spam every poll.
+-- ---------------------------------------------------------------------------
+local SNIPE_ALERT_COOLDOWN = 300 -- seconds between toasts for the same item
+local SnipeAlerted = {}          -- id -> time() of last toast
+
+local SnipeToast = CreateFrame("Frame", "MunkeHubSnipeToast", UIParent)
+SnipeToast:SetSize(300, 64)
+SnipeToast:SetPoint("TOP", UIParent, "TOP", 0, -140)
+SnipeToast:SetFrameStrata("HIGH")
+SnipeToast:Hide()
+
+SnipeToast.bg = SnipeToast:CreateTexture(nil, "BACKGROUND")
+SnipeToast.bg:SetAllPoints(true)
+SnipeToast.bg:SetColorTexture(0.06, 0.05, 0.03, 0.95)
+
+SnipeToast.border = SnipeToast:CreateTexture(nil, "BORDER")
+SnipeToast.border:SetPoint("TOPLEFT", 1, -1)
+SnipeToast.border:SetPoint("BOTTOMRIGHT", -1, 1)
+SnipeToast.border:SetColorTexture(0.78, 0.64, 0.30, 1)
+
+SnipeToast.title = SnipeToast:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+SnipeToast.title:SetPoint("TOPLEFT", 12, -10)
+SnipeToast.title:SetText("|cffffd100MunkeHub snipe|r")
+
+SnipeToast.text = SnipeToast:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+SnipeToast.text:SetPoint("TOPLEFT", 12, -30)
+SnipeToast.text:SetWidth(276)
+SnipeToast.text:SetJustifyH("LEFT")
+SnipeToast.text:SetText("")
+
+local SnipeToastTimer
+local function ShowSnipeToast(msg)
+    SnipeToast.text:SetText(msg)
+    SnipeToast:Show()
+    if SnipeToastTimer then SnipeToastTimer:Cancel() end
+    SnipeToastTimer = C_Timer.NewTimer(8, function() SnipeToast:Hide() end)
+end
+
+-- Fire a toast if this price meets the alert target (once per cooldown).
+local function CheckSnipeAlert(id, price)
+    local targets = MunkeHubDB and MunkeHubDB.snipeTargets
+    if type(targets) ~= "table" then return end
+    local target = tonumber(targets[id]) or tonumber(targets[tostring(id)])
+    if not target or target <= 0 then return end -- watch only, no alert
+    if price > target then return end
+    local now = time()
+    if SnipeAlerted[id] and now - SnipeAlerted[id] < SNIPE_ALERT_COOLDOWN then return end
+    SnipeAlerted[id] = now
+    local name = ItemName(id) or ("item " .. id)
+    ShowSnipeToast(string.format("%s at |cffffffff%s|r (target %s)",
+        name, fmtGold(price), fmtGold(target)))
+    if PlaySound then pcall(PlaySound, 8959) end -- SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
+    Print(string.format("|cffffd100snipe!|r %s at %s (target %s)", name, fmtGold(price), fmtGold(target)))
+end
+
 local function BuildSnipeJSON()
     local out = {}
     for id, price in pairs(SnipeState or {}) do
@@ -829,7 +915,10 @@ local function OnSnipeResults()
     for _, r in ipairs(results) do
         local id = r.itemID
         local buyout = r.buyoutAmount or 0
-        if id and buyout and buyout > 0 then StoreSnipe(id, buyout) end
+        if id and buyout and buyout > 0 then
+            StoreSnipe(id, buyout)
+            CheckSnipeAlert(id, buyout)
+        end
         if SnipePending then SnipePending[id] = nil end
     end
 end
@@ -879,6 +968,8 @@ local function ReceiveRelay(prefix, message)
         end
     end
     RebuildRelayJSON()
+    -- keep the roster window live while it is open
+    if RosterWindow and RosterWindow:IsShown() then RosterWindow.Refresh() end
 end
 
 -- ---------------------------------------------------------------------------
@@ -972,6 +1063,272 @@ end
 C_Timer.NewTicker(1, function()
     if ScanWindow and ScanWindow.IsShown and ScanWindow:IsShown() then ScanWindow.Refresh() end
 end)
+
+-- ---------------------------------------------------------------------------
+-- Guild roster window (/mh roster)
+--
+-- The addon already receives every guild member's stats through the relay
+-- (CHAT_MSG_ADDON -> relayMap -> relayJSON). Until now nothing showed them
+-- in game. This window parses relayJSON and lists the guild, sortable by
+-- clicking a column header.
+-- ---------------------------------------------------------------------------
+local ROW_H = 22
+
+-- Parse one relay entry (a flat JSON object) into a table.
+-- NOTE: a naive gmatch on [^,}]+ breaks on values that contain commas
+-- ("professions":"Tailoring,Enchanting"), so scan properly: quoted strings
+-- are read to their closing quote (honouring escapes), bare values to , or }.
+local function ParseRelayEntry(s)
+    local t = {}
+    local i, n = 1, #s
+    while i <= n do
+        local _, ke, key = s:find('"([%w_]+)"%s*:%s*', i)
+        if not ke then break end
+        i = ke + 1
+        if s:sub(i, i) == '"' then
+            local j, buf = i + 1, {}
+            while j <= n do
+                local ch = s:sub(j, j)
+                if ch == "\\" then
+                    buf[#buf + 1] = s:sub(j + 1, j + 1)
+                    j = j + 2
+                elseif ch == '"' then
+                    break
+                else
+                    buf[#buf + 1] = ch
+                    j = j + 1
+                end
+            end
+            t[key] = table.concat(buf)
+            i = j + 1
+        else
+            local j = i
+            while j <= n and not s:find("[,}]", j) do j = j + 1 end
+            local raw = s:sub(i, j - 1):gsub("%s+$", "")
+            t[key] = tonumber(raw) or raw
+            i = j
+        end
+    end
+    return t
+end
+
+local function RosterEntries()
+    local out = {}
+    local relay = MunkeHubDB and MunkeHubDB.relayJSON or ""
+    for obj in relay:gmatch("({.-})") do
+        local e = ParseRelayEntry(obj)
+        if type(e.name) == "string" and e.name ~= "" then out[#out + 1] = e end
+    end
+    return out
+end
+
+local RosterSort = { key = "level", desc = true }
+
+local function SortRoster(list)
+    local key, desc = RosterSort.key, RosterSort.desc
+    table.sort(list, function(a, b)
+        local av, bv = a[key], b[key]
+        if key == "name" or key == "class" or key == "professions" then
+            av, bv = tostring(av or ""):lower(), tostring(bv or ""):lower()
+            if av == bv then return tostring(a.name or "") < tostring(b.name or "") end
+            if desc then return av > bv end
+            return av < bv
+        end
+        av, bv = tonumber(av) or 0, tonumber(bv) or 0
+        if av == bv then return tostring(a.name or "") < tostring(b.name or "") end
+        if desc then return av > bv end
+        return av < bv
+    end)
+end
+
+RosterWindow = CreateFrame("Frame", "MunkeHubRosterWindow", UIParent)
+RosterWindow:SetSize(620, 440)
+RosterWindow:SetPoint("CENTER")
+RosterWindow:SetFrameStrata("DIALOG")
+RosterWindow:Hide()
+RosterWindow:SetMovable(true)
+RosterWindow:EnableMouse(true)
+RosterWindow:RegisterForDrag("LeftButton")
+RosterWindow:SetScript("OnDragStart", RosterWindow.StartMoving)
+RosterWindow:SetScript("OnDragStop", RosterWindow.StopMovingOrSizing)
+RosterWindow:SetClampedToScreen(true)
+
+RosterWindow.bg = RosterWindow:CreateTexture(nil, "BACKGROUND")
+RosterWindow.bg:SetAllPoints(true)
+RosterWindow.bg:SetColorTexture(0.05, 0.05, 0.07, 0.96)
+
+RosterWindow.border = RosterWindow:CreateTexture(nil, "BORDER")
+RosterWindow.border:SetPoint("TOPLEFT", 1, -1)
+RosterWindow.border:SetPoint("BOTTOMRIGHT", -1, 1)
+RosterWindow.border:SetColorTexture(0.78, 0.64, 0.30, 1)
+
+RosterWindow.title = RosterWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+RosterWindow.title:SetPoint("TOP", 0, -12)
+RosterWindow.title:SetText("MunkeHub · Guild roster")
+
+RosterWindow.count = RosterWindow:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+RosterWindow.count:SetPoint("TOP", 0, -30)
+RosterWindow.count:SetText("")
+
+RosterWindow.close = CreateFrame("Button", nil, RosterWindow, "UIPanelCloseButton")
+RosterWindow.close:SetPoint("TOPRIGHT", 4, 4)
+
+RosterWindow.scroll = CreateFrame("ScrollFrame", "MunkeHubRosterScroll", RosterWindow, "UIPanelScrollFrameTemplate")
+RosterWindow.scroll:SetPoint("TOPLEFT", 8, -58)
+RosterWindow.scroll:SetPoint("BOTTOMRIGHT", -28, 12)
+RosterWindow.content = CreateFrame("Frame", nil, RosterWindow.scroll)
+RosterWindow.content:SetSize(584, 1)
+RosterWindow.scroll:SetScrollChild(RosterWindow.content)
+
+-- Column layout: { key, label, x, width } — must fit inside 584px
+local ROSTER_COLS = {
+    { key = "name", label = "Name", x = 4, w = 150 },
+    { key = "level", label = "Lvl", x = 158, w = 36 },
+    { key = "class", label = "Class", x = 198, w = 110 },
+    { key = "professions", label = "Professions", x = 312, w = 140 },
+    { key = "gold", label = "Gold", x = 456, w = 66 },
+    { key = "ilvl", label = "iLvl", x = 526, w = 40 },
+}
+
+-- Header: one clickable button per column.
+for _, col in ipairs(ROSTER_COLS) do
+    local b = CreateFrame("Button", nil, RosterWindow)
+    b:SetSize(col.w, 18)
+    b:SetPoint("TOPLEFT", RosterWindow, "TOPLEFT", col.x, -40)
+    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.label:SetAllPoints(true)
+    b.label:SetJustifyH("LEFT")
+    b.label:SetText(col.label)
+    b:SetScript("OnClick", function()
+        if RosterSort.key == col.key then
+            RosterSort.desc = not RosterSort.desc
+        else
+            RosterSort.key = col.key
+            RosterSort.desc = (col.key ~= "name" and col.key ~= "class" and col.key ~= "professions")
+        end
+        RosterWindow.Refresh()
+    end)
+    b:SetScript("OnEnter", function(self)
+        self.label:SetTextColor(1, 0.82, 0)
+    end)
+    b:SetScript("OnLeave", function(self)
+        self.label:SetTextColor(1, 1, 1)
+    end)
+end
+
+local RosterRows = {}
+
+local function GetRosterRow(i)
+    local row = RosterRows[i]
+    if row then return row end
+    row = CreateFrame("Frame", nil, RosterWindow.content)
+    row:SetSize(584, ROW_H)
+    row.bg = row:CreateTexture(nil, "BACKGROUND")
+    row.bg:SetAllPoints(true)
+    row.bg:SetColorTexture(1, 1, 1, 0.03)
+    row.cells = {}
+    for _, col in ipairs(ROSTER_COLS) do
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", col.x, 0)
+        fs:SetWidth(col.w)
+        fs:SetJustifyH("LEFT")
+        row.cells[col.key] = fs
+    end
+    RosterRows[i] = row
+    return row
+end
+
+function RosterWindow.Refresh()
+    local list = RosterEntries()
+    SortRoster(list)
+    RosterWindow.count:SetText(#list .. " guild members relayed" ..
+        (RosterSort.key ~= "name" and (" · sorted by " .. RosterSort.key) or ""))
+    for i = 1, #list do
+        local e = list[i]
+        local row = GetRosterRow(i)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
+        local display = tostring(e.name or "")
+        if type(e.last_name) == "string" and e.last_name ~= "" then
+            display = display .. " " .. e.last_name
+        end
+        row.cells.name:SetText(display)
+        row.cells.level:SetText(tostring(tonumber(e.level) or 0))
+        row.cells.class:SetText(tostring(e.class or ""))
+        row.cells.professions:SetText(tostring(e.professions or ""))
+        row.cells.gold:SetText(e.gold and fmtGold(e.gold) or "-")
+        row.cells.ilvl:SetText(string.format("%.1f", tonumber(e.ilvl) or 0))
+        row:Show()
+    end
+    for i = #list + 1, #RosterRows do RosterRows[i]:Hide() end
+    RosterWindow.content:SetHeight(math.max(1, #list * ROW_H))
+end
+
+-- ---------------------------------------------------------------------------
+-- Minimap button: left-click = roster, right-click = AH scan window.
+-- Drag it around the minimap ring; the angle is saved.
+-- ---------------------------------------------------------------------------
+local MiniBtn = CreateFrame("Button", "MunkeHubMinimapButton", Minimap)
+MiniBtn:SetSize(32, 32)
+MiniBtn:SetFrameStrata("MEDIUM")
+MiniBtn:SetFrameLevel(8)
+MiniBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+MiniBtn:RegisterForDrag("LeftButton")
+MiniBtn:SetMovable(true)
+MiniBtn:SetClampedToScreen(true)
+
+MiniBtn.icon = MiniBtn:CreateTexture(nil, "BACKGROUND")
+MiniBtn.icon:SetSize(20, 20)
+MiniBtn.icon:SetPoint("CENTER", 0, 0)
+MiniBtn.icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
+MiniBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+MiniBtn.border = MiniBtn:CreateTexture(nil, "OVERLAY")
+MiniBtn.border:SetSize(54, 54)
+MiniBtn.border:SetPoint("CENTER", 0, 0)
+MiniBtn.border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+local function UpdateMinimapPos()
+    if not (MiniBtn and Minimap) then return end
+    local angle = math.rad(tonumber(MunkeHubDB and MunkeHubDB.minimapAngle) or 220)
+    local x = math.cos(angle) * 80
+    local y = math.sin(angle) * 80
+    MiniBtn:ClearAllPoints()
+    MiniBtn:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
+MiniBtn:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function(self)
+        local mx, my = Minimap:GetCenter()
+        local cx, cy = GetCursorPosition()
+        local scale = Minimap:GetEffectiveScale()
+        cx, cy = cx / scale, cy / scale
+        local angle = math.deg(math.atan2(cy - my, cx - mx))
+        if MunkeHubDB then MunkeHubDB.minimapAngle = angle end
+        UpdateMinimapPos()
+    end)
+end)
+MiniBtn:SetScript("OnDragStop", function(self)
+    self:SetScript("OnUpdate", nil)
+end)
+MiniBtn:SetScript("OnClick", function(self, button)
+    if button == "RightButton" then
+        ScanWindow:Show()
+        ScanWindow.Refresh()
+    else
+        RosterWindow:Show()
+        RosterWindow.Refresh()
+    end
+end)
+MiniBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("MunkeHub")
+    GameTooltip:AddLine("Left-click: guild roster", 1, 1, 1)
+    GameTooltip:AddLine("Right-click: auction house scan", 1, 1, 1)
+    GameTooltip:AddLine("Drag: move around the minimap", 0.7, 0.7, 0.7)
+    GameTooltip:Show()
+end)
+MiniBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- ---------------------------------------------------------------------------
 -- Core frame: load SavedVariables, then we're ready
@@ -1083,6 +1440,7 @@ core:SetScript("OnEvent", function(self, event, ...)
     if C_ChatInfo then
         C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
     end
+    UpdateMinimapPos()
 
     self:UnregisterEvent("ADDON_LOADED")
     Print("loaded — type /munkehub for commands.")
@@ -1094,6 +1452,7 @@ end)
 local function ShowHelp()
     Print("commands:")
     print("  |cffffffff/munkehub status|r            full pipeline report (scan, sniper, helper)")
+    print("  |cffffffff/munkehub roster|r            guild roster window (relayed members)")
     print("  |cffffffff/munkehub sync|r              save character stats now")
     print("  |cffffffff/munkehub ah|r                open the auction house scan window")
     print("  |cffffffff/munkehub scan|r              scan the auction house now")
@@ -1176,6 +1535,9 @@ SlashCmdList["MUNKEHUB"] = function(msg)
 
     if cmd == "sync" then
         SyncStats()
+    elseif cmd == "roster" then
+        RosterWindow:Show()
+        RosterWindow.Refresh()
     elseif cmd == "ah" then
         ScanWindow:Show()
         ScanWindow.Refresh()
@@ -1195,7 +1557,7 @@ SlashCmdList["MUNKEHUB"] = function(msg)
         PrintStatus()
         local relay = MunkeHubDB and MunkeHubDB.relayJSON or ""
         local relayCount = 0
-        for _ in gmatch(relay, '"owner"') do relayCount = relayCount + 1 end
+        for _ in gmatch(relay, '"name"') do relayCount = relayCount + 1 end
         Print("relayed members: |cffffffff" .. relayCount .. "|r")
     else
         ShowHelp()

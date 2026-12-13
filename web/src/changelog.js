@@ -2,6 +2,16 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.75",
+    date: "2026-12-13",
+    entries: [
+      "The addon now has a guild roster window: /mh roster (or left-click the new minimap button) lists every guild member it has heard from — level, class, professions, gold and item level. Click a column header to sort.",
+      "New minimap button: left-click opens the roster, right-click opens the auction house scan window. Drag it around the minimap ring.",
+      "Sniper alerts in game: when a watched item drops to or under the target price you set on the website, the addon flashes a toast and plays a sound while the auction house is open.",
+      "The helper now sends your alert targets to the addon, so the in-game snipe toast knows your price.",
+    ],
+  },
+  {
     version: "0.8.74",
     date: "2026-12-12",
     entries: [
