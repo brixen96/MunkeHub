@@ -2,6 +2,21 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
 	{
+		version: "0.8.80",
+		date: "2026-12-14",
+		entries: [
+			"New PvP tab — Munkeklubben is a PVP guild, so the site now tracks the battlefield.",
+			"Honor leaderboard: lifetime honor, honor earned today, honorable kills, PvP rank, killing blows, deaths, K/D and battleground record per character.",
+			"Kill feed: kills and deaths the addon witnessed in your combat log, with zone and time.",
+			"Nemesis and prey boards: who kills the guild most, and who the guild kills most. Your own record shows your personal nemesis and prey.",
+			"Battleground results: map, win/loss, your killing blows and deaths, captured automatically when you leave a battleground.",
+			"Zone heatmap: which zones the guild fights in most, green for kills and red for deaths.",
+			"PvP readiness: flags empty gear slots and slots far below a character's average item level.",
+			"The addon reads honor, HK, rank and the battleground scoreboard from the game, and parses the combat log chat tab for kills (the combat log event API is blocked for addons on this client).",
+			"Honest limits: Classic PvP rank titles and arena teams do not exist on Forever, so the page shows the rank name the client does expose and no arena data.",
+		],
+	},
+	{
 		version: "0.8.79",
 		date: "2026-12-14",
 		entries: [

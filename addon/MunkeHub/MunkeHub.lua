@@ -1,4 +1,4 @@
--- MunkeHub v0.8.56 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.57 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -24,6 +24,15 @@ local defaults = {
     ahScanAt = 0,    -- last successful scan (time())
     snipeJSON = "",  -- live browse-poll prices for watched items (helper path ONLY)
     snipeAt = 0,     -- last snipe poll (time())
+    pvpJSON = "",    -- own honor/HK/rank/BG/zone payload (helper path ONLY)
+    pvpKillsJSON = "", -- witnessed kill feed (helper path ONLY)
+    pvpBGJSON = "",  -- battleground results (helper path ONLY)
+    pvpKills = {},   -- rolling kill buffer (SavedVariables)
+    pvpBGs = {},     -- rolling battleground buffer (SavedVariables)
+    pvpZones = {},   -- zone -> {kills, deaths} heatmap
+    pvpBG = {},      -- lifetime BG counters {wins, losses, kb, deaths}
+    pvpDay = "",     -- "YYYY-MM-DD" the honor baseline was taken
+    pvpDayBase = 0,  -- honor balance at the start of that day
     snipeWanted = {}, -- item ids to snipe (helper injects while WoW is closed)
     snipeTargets = {}, -- id -> alert price in copper (helper injects; 0 = watch only)
     ahOpen = false,  -- is the in-game AH window open right now? (helper reads)
@@ -46,6 +55,9 @@ local RosterWindow
 local MiniBtn
 local liveFlushTicker
 local bagTooltipsHooked
+local BuildPvpJSON
+local BuildPvpKillsJSON
+local BuildPvpBGJSON
 
 -- copper -> "12g 40s 3c" (drops zero parts)
 local function fmtGold(copper)
@@ -612,6 +624,9 @@ local function SyncStats()
     MunkeHubDB.questJSON = BuildQuestJSON()
     MunkeHubDB.recipesJSON = BuildRecipesJSON()
     MunkeHubDB.craftJSON = BuildCraftJSON()
+    MunkeHubDB.pvpJSON = BuildPvpJSON()
+    MunkeHubDB.pvpKillsJSON = BuildPvpKillsJSON()
+    MunkeHubDB.pvpBGJSON = BuildPvpBGJSON()
     if RequestTimePlayed then RequestTimePlayed() end -- fills played via TIME_PLAYED_MSG
     Print("stats saved — the helper uploads them (or /reload to flush now).")
 end
@@ -1341,6 +1356,294 @@ end)
 MiniBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- ---------------------------------------------------------------------------
+-- PvP: honor, HK, kill feed, battlegrounds, zone heatmap
+--
+-- Munkeklubben is a PVP guild, so the site gets a PvP page. Everything here
+-- is read from APIs verified in the installed addons:
+--   honor balance      C_CurrencyInfo.GetCurrencyInfo(1792)   (Headhunter)
+--   lifetime HK + rank GetPVPLifetimeStats("player")          (Spy)
+--   session HK + honor GetPVPSessionStats()                   (Headhunter)
+--   yesterday          GetPVPYesterdayStats()
+--   rank name          GetPVPRankInfo(rank, unit)             (Leatrix)
+--   BG scoreboard      C_PvP.GetScoreInfo(i)                  (Plater)
+--   BG winner          GetBattlefieldWinner()                 (DBM)
+--
+-- KILL FEED: COMBAT_LOG_EVENT_UNFILTERED is blocked for addons on this
+-- client (Headhunter says so), so we parse the combat log CHAT TAB text —
+-- the same trick Headhunter uses. Scope is "kills I witnessed", which is
+-- exactly what a guild page wants.
+--
+-- NOTE: Classic PvP rank TITLES (UnitPVPRank) do not exist on Forever
+-- (Spy\Forever.lua). GetPVPRankInfo still answers, so we show that.
+-- ---------------------------------------------------------------------------
+local HONOR_CURRENCY = 1792
+local PVP_KILL_MAX = 60   -- rolling kill buffer kept in SavedVariables
+local PVP_BG_MAX = 30     -- rolling battleground buffer
+
+local PvpBGActive = false -- are we inside a battleground right now?
+local PvpBGStartKB = 0
+local PvpBGStartDeaths = 0
+
+-- honor balance (nil when the currency API is missing)
+local function ReadHonor()
+    if not (C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo) then return nil end
+    local ok, info = pcall(C_CurrencyInfo.GetCurrencyInfo, HONOR_CURRENCY)
+    if ok and info and type(info.quantity) == "number" then return info.quantity end
+    return nil
+end
+
+-- lifetime HK + highest rank (rank 0 when the API is missing)
+local function ReadLifetime()
+    if not GetPVPLifetimeStats then return 0, 0 end
+    local ok, hk, _, rank = pcall(GetPVPLifetimeStats, "player")
+    if not ok then return 0, 0 end
+    return tonumber(hk) or 0, tonumber(rank) or 0
+end
+
+-- session HK + honor earned this login
+local function ReadSession()
+    if not GetPVPSessionStats then return 0, 0 end
+    local ok, hk, honor = pcall(GetPVPSessionStats)
+    if not ok then return 0, 0 end
+    return tonumber(hk) or 0, tonumber(honor) or 0
+end
+
+-- rank name for a rank index ("Sergeant", "Knight-Lieutenant", ...)
+local function ReadRankName(rank)
+    if not rank or rank <= 0 or not GetPVPRankInfo then return "" end
+    local ok, name = pcall(GetPVPRankInfo, rank, "player")
+    if ok and type(name) == "string" then return name end
+    return ""
+end
+
+-- strip chat colour/link codes so a kill line reads as plain text
+local function StripChatCodes(text)
+    text = text:gsub("|H.-|h(.-)|h", "%1")
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    text = text:gsub("|T.-|t", ""):gsub("|A.-|a", "")
+    return text
+end
+
+-- is this GUID/name me (or my pet)?
+local function IsMe(guid, name)
+    local me = UnitGUID("player")
+    if guid and me then return guid == me end
+    local myName = UnitName("player")
+    return name ~= nil and myName ~= nil and name == myName
+end
+
+-- record one witnessed kill or death into the rolling buffers
+local function RecordPvpKill(killer, victim, iDied)
+    if not MunkeHubDB then return end
+    if not killer or killer == "" or not victim or victim == "" then return end
+    local zone = GetZoneText() or ""
+    local t = time()
+    local list = MunkeHubDB.pvpKills
+    if type(list) ~= "table" then list = {}; MunkeHubDB.pvpKills = list end
+    -- dedupe: the same pair within 5s is the same kill (chat + scoreboard)
+    for i = #list, 1, -1 do
+        local e = list[i]
+        if e.k == killer and e.v == victim and math.abs((tonumber(e.t) or 0) - t) <= 5 then
+            return
+        end
+    end
+    list[#list + 1] = { k = killer, v = victim, z = zone, t = t, d = iDied and 1 or 0 }
+    while #list > PVP_KILL_MAX do table.remove(list, 1) end
+
+    -- zone heatmap: kills I made vs deaths I suffered
+    local zones = MunkeHubDB.pvpZones
+    if type(zones) ~= "table" then zones = {}; MunkeHubDB.pvpZones = zones end
+    local z = zones[zone]
+    if type(z) ~= "table" then z = { 0, 0 }; zones[zone] = z end
+    if iDied then z[2] = (tonumber(z[2]) or 0) + 1 else z[1] = (tonumber(z[1]) or 0) + 1 end
+end
+
+-- parse one combat-log chat line for a PARTY_KILL
+local function OnCombatLogText(text)
+    if type(text) ~= "string" or not MunkeHubDB then return end
+    -- fast reject: a kill line always carries the PARTY_KILL action or the
+    -- localised kill word, and at least two unit links
+    local hasKill = text:find("PARTY_KILL", 1, true)
+    if not hasKill then
+        local word = type(ACTION_PARTY_KILL) == "string" and ACTION_PARTY_KILL or nil
+        if not (word and word ~= "" and text:find(word, 1, true)) then return end
+    end
+    local units = {}
+    for guid, name in text:gmatch("|Hunit:([^:|]+):([^|]*)|h") do
+        units[#units + 1] = { guid = guid, name = name ~= "" and name or nil }
+    end
+    if #units < 2 then return end
+    local src, dst = units[1], units[2]
+    -- victim must be a player (NPC kills are not PvP)
+    if not (dst.guid and dst.guid:find("^Player%-")) then return end
+    local srcName = src.name or ""
+    local dstName = dst.name or ""
+    if IsMe(src.guid, srcName) and not IsMe(dst.guid, dstName) then
+        RecordPvpKill(UnitName("player") or srcName, dstName, false)
+    elseif IsMe(dst.guid, dstName) and not IsMe(src.guid, srcName) then
+        RecordPvpKill(srcName, UnitName("player") or dstName, true)
+    end
+end
+
+-- hook every chat frame's AddMessage once (the combat log is a chat frame)
+local pvpLogHooked = false
+local function HookCombatLog()
+    if pvpLogHooked then return end
+    pvpLogHooked = true
+    local function hookFrame(frame)
+        if type(frame) ~= "table" or type(frame.AddMessage) ~= "function" then return end
+        pcall(hooksecurefunc, frame, "AddMessage", function(_, text) OnCombatLogText(text) end)
+    end
+    -- the shared widget method sees every chat frame at once
+    if ChatFrame1 then
+        local mt = getmetatable(ChatFrame1)
+        local methods = mt and mt.__index
+        if type(methods) == "table" and type(methods.AddMessage) == "function" then
+            pcall(hooksecurefunc, methods, "AddMessage", function(_, text) OnCombatLogText(text) end)
+        end
+    end
+    hookFrame(_G.COMBATLOG)
+    for i = 1, (NUM_CHAT_WINDOWS or 10) do
+        local cf = _G["ChatFrame" .. i]
+        if cf and cf ~= _G.COMBATLOG then hookFrame(cf) end
+    end
+end
+
+-- read my own row from the battleground scoreboard
+local function ReadMyScore()
+    if not (C_PvP and C_PvP.GetScoreInfo) then return nil end
+    local n = GetNumBattlefieldScores and GetNumBattlefieldScores() or 0
+    local me = UnitName("player")
+    for i = 1, n do
+        local ok, s = pcall(C_PvP.GetScoreInfo, i)
+        if ok and s and s.name then
+            local base = s.name:match("^([^-]+)")
+            if base == me then
+                return {
+                    kb = tonumber(s.killingBlows) or 0,
+                    deaths = tonumber(s.deaths) or 0,
+                }
+            end
+        end
+    end
+    return nil
+end
+
+-- are we inside a battleground?
+local function InBattleground()
+    local inInstance, itype = IsInInstance()
+    return inInstance and itype == "pvp"
+end
+
+-- record a finished battleground (called when we leave the instance)
+local function FinishBattleground()
+    if not PvpBGActive or not MunkeHubDB then return end
+    PvpBGActive = false
+    local score = ReadMyScore()
+    local kb = score and score.kb or 0
+    local deaths = score and score.deaths or 0
+    -- winner: 1 = Horde, 2 = Alliance (0 = no winner recorded)
+    local winner = GetBattlefieldWinner and GetBattlefieldWinner() or 0
+    local faction = UnitFactionGroup("player")
+    local result = "loss"
+    if (winner == 1 and faction == "Horde") or (winner == 2 and faction == "Alliance") then
+        result = "win"
+    end
+    local map = GetRealZoneText() or GetZoneText() or "Battleground"
+    local t = time()
+    local bgs = MunkeHubDB.pvpBGs
+    if type(bgs) ~= "table" then bgs = {}; MunkeHubDB.pvpBGs = bgs end
+    bgs[#bgs + 1] = { map = map, result = result, kb = kb, deaths = deaths, t = t }
+    while #bgs > PVP_BG_MAX do table.remove(bgs, 1) end
+
+    -- lifetime counters
+    local bg = MunkeHubDB.pvpBG
+    if type(bg) ~= "table" then bg = { wins = 0, losses = 0, kb = 0, deaths = 0 }; MunkeHubDB.pvpBG = bg end
+    if result == "win" then bg.wins = (tonumber(bg.wins) or 0) + 1
+    else bg.losses = (tonumber(bg.losses) or 0) + 1 end
+    bg.kb = (tonumber(bg.kb) or 0) + kb
+    bg.deaths = (tonumber(bg.deaths) or 0) + deaths
+
+    Print(string.format("battleground %s: |cffffffff%s|r (%d KB, %d deaths)",
+        result == "win" and "|cff00ff96WIN|r" or "|cffff4444LOSS|r", map, kb, deaths))
+end
+
+-- build the own-stats payload
+function BuildPvpJSON()
+    local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
+    local name = UnitName("player") or ""
+    local realm = GetRealmName() or ""
+
+    local honor = ReadHonor() or 0
+    local hk, rank = ReadLifetime()
+    local hkSession, honorSession = ReadSession()
+    local rankName = ReadRankName(rank)
+
+    -- honor earned today: baseline the balance at the first sync of the day
+    local today = date("%Y-%m-%d")
+    if MunkeHubDB.pvpDay ~= today then
+        MunkeHubDB.pvpDay = today
+        MunkeHubDB.pvpDayBase = honor
+    end
+    local honorToday = honor - (tonumber(MunkeHubDB.pvpDayBase) or honor)
+    if honorToday < 0 then honorToday = 0 end
+
+    local bg = MunkeHubDB.pvpBG or {}
+    local zones = MunkeHubDB.pvpZones or {}
+    local zoneParts = {}
+    for zone, v in pairs(zones) do
+        if type(v) == "table" then
+            zoneParts[#zoneParts + 1] = string.format('"%s":[%d,%d]',
+                esc(zone), tonumber(v[1]) or 0, tonumber(v[2]) or 0)
+        end
+    end
+
+    return string.format(
+        '{"name":"%s","realm":"%s","honor":%d,"honor_today":%d,"honor_session":%d,' ..
+        '"hk":%d,"hk_session":%d,"rank":%d,"rank_name":"%s",' ..
+        '"bg_wins":%d,"bg_losses":%d,"kb":%d,"deaths":%d,"zones":{%s}}',
+        esc(name), esc(realm), honor, honorToday, honorSession,
+        hk, hkSession, rank, esc(rankName),
+        tonumber(bg.wins) or 0, tonumber(bg.losses) or 0,
+        tonumber(bg.kb) or 0, tonumber(bg.deaths) or 0,
+        table.concat(zoneParts, ","))
+end
+
+-- build the kill-feed payload (the API dedupes, so re-sending is safe)
+function BuildPvpKillsJSON()
+    local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
+    local list = MunkeHubDB.pvpKills
+    if type(list) ~= "table" or #list == 0 then return "" end
+    local parts = {}
+    for _, e in ipairs(list) do
+        parts[#parts + 1] = string.format('{"k":"%s","v":"%s","z":"%s","t":%d,"d":%s}',
+            esc(e.k or ""), esc(e.v or ""), esc(e.z or ""),
+            tonumber(e.t) or 0, (tonumber(e.d) == 1) and "true" or "false")
+    end
+    local name = UnitName("player") or ""
+    local realm = GetRealmName() or ""
+    return string.format('{"name":"%s","realm":"%s","kills":[%s]}',
+        esc(name), esc(realm), table.concat(parts, ","))
+end
+
+-- build the battleground payload
+function BuildPvpBGJSON()
+    local esc = function(s) return (tostring(s):gsub('[\\"]', function(c) return "\\" .. c end)) end
+    local list = MunkeHubDB.pvpBGs
+    if type(list) ~= "table" or #list == 0 then return "" end
+    local parts = {}
+    for _, e in ipairs(list) do
+        parts[#parts + 1] = string.format('{"map":"%s","result":"%s","kb":%d,"deaths":%d,"t":%d}',
+            esc(e.map or ""), esc(e.result or "loss"),
+            tonumber(e.kb) or 0, tonumber(e.deaths) or 0, tonumber(e.t) or 0)
+    end
+    local name = UnitName("player") or ""
+    local realm = GetRealmName() or ""
+    return string.format('{"name":"%s","realm":"%s","bgs":[%s]}',
+        esc(name), esc(realm), table.concat(parts, ","))
+end
+
+-- ---------------------------------------------------------------------------
 -- Live flush: write SavedVariables to disk WITHOUT a /reload
 --
 -- SavedVariables normally only hit disk on /reload or logout, which made the
@@ -1389,6 +1692,10 @@ local function RefreshAndFlush()
     MunkeHubDB.bagsJSON = BuildBagsJSON()
     MunkeHubDB.questJSON = BuildQuestJSON()
     MunkeHubDB.craftJSON = BuildCraftJSON()
+    -- PvP: cheap string assembly, refresh every flush
+    MunkeHubDB.pvpJSON = BuildPvpJSON()
+    MunkeHubDB.pvpKillsJSON = BuildPvpKillsJSON()
+    MunkeHubDB.pvpBGJSON = BuildPvpBGJSON()
     -- recipesJSON is expensive (walks the whole recipe cache) — refresh it
     -- only every 5th flush (~2.5 min) instead of every tick.
     if flushCount % 5 == 0 then
@@ -1558,6 +1865,12 @@ core:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 core:RegisterEvent("BAG_UPDATE_DELAYED")
 core:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 core:RegisterEvent("SKILL_LINES_CHANGED")
+-- PvP: honor/HK changes, battleground scoreboard + status, zone changes
+core:RegisterEvent("PLAYER_PVP_KILLS_CHANGED")
+core:RegisterEvent("CHAT_MSG_COMBAT_HONOR_GAIN")
+core:RegisterEvent("UPDATE_BATTLEFIELD_SCORE")
+core:RegisterEvent("UPDATE_BATTLEFIELD_STATUS")
+core:RegisterEvent("ZONE_CHANGED")
 core:SetScript("OnEvent", function(self, event, ...)
     if event == "CHAT_MSG_ADDON" then
         local prefix, message = ...
@@ -1576,6 +1889,47 @@ core:SetScript("OnEvent", function(self, event, ...)
         or event == "ZONE_CHANGED_NEW_AREA" or event == "BAG_UPDATE_DELAYED"
         or event == "PLAYER_EQUIPMENT_CHANGED" or event == "SKILL_LINES_CHANGED" then
         RefreshAndFlush()
+        return
+    end
+
+    -- PvP: honor / HK changed → rebuild + flush
+    if event == "PLAYER_PVP_KILLS_CHANGED" or event == "CHAT_MSG_COMBAT_HONOR_GAIN" then
+        if MunkeHubDB then
+            MunkeHubDB.pvpJSON = BuildPvpJSON()
+            MunkeHubDB.pvpKillsJSON = BuildPvpKillsJSON()
+        end
+        FlushSavedVariables()
+        return
+    end
+
+    -- PvP: battleground scoreboard updated → refresh the BG payload
+    if event == "UPDATE_BATTLEFIELD_SCORE" then
+        if MunkeHubDB then MunkeHubDB.pvpBGJSON = BuildPvpBGJSON() end
+        return
+    end
+
+    -- PvP: entering / leaving a battleground
+    if event == "UPDATE_BATTLEFIELD_STATUS" then
+        local inBG = InBattleground()
+        if inBG and not PvpBGActive then
+            PvpBGActive = true
+            local score = ReadMyScore()
+            PvpBGStartKB = score and score.kb or 0
+            PvpBGStartDeaths = score and score.deaths or 0
+        elseif not inBG and PvpBGActive then
+            FinishBattleground()
+            if MunkeHubDB then
+                MunkeHubDB.pvpJSON = BuildPvpJSON()
+                MunkeHubDB.pvpBGJSON = BuildPvpBGJSON()
+            end
+            FlushSavedVariables()
+        end
+        return
+    end
+
+    -- PvP: zone changed → refresh the heatmap payload
+    if event == "ZONE_CHANGED" then
+        if MunkeHubDB then MunkeHubDB.pvpJSON = BuildPvpJSON() end
         return
     end
 
@@ -1631,6 +1985,9 @@ core:SetScript("OnEvent", function(self, event, ...)
             MunkeHubDB.questJSON = BuildQuestJSON()
             MunkeHubDB.recipesJSON = BuildRecipesJSON()
             MunkeHubDB.craftJSON = BuildCraftJSON()
+            MunkeHubDB.pvpJSON = BuildPvpJSON()
+            MunkeHubDB.pvpKillsJSON = BuildPvpKillsJSON()
+            MunkeHubDB.pvpBGJSON = BuildPvpBGJSON()
             -- the recipe cache loads lazily — rebuild once it's warm
             C_Timer.After(15, function()
                 if MunkeHubDB then
@@ -1668,6 +2025,8 @@ core:SetScript("OnEvent", function(self, event, ...)
             bagTooltipsHooked = true
             HookBagTooltips()
         end
+        -- PvP: hook the combat log chat frames once so kills are captured
+        HookCombatLog()
         return
     end
 

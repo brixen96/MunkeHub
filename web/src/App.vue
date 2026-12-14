@@ -149,6 +149,9 @@
         <button :class="{ active: tab === 'gold' }" @click="tab = 'gold'; loadGold(); startGoldLive()">
           Gold
         </button>
+        <button :class="{ active: tab === 'pvp' }" @click="tab = 'pvp'; loadPvp()">
+          PvP<span v-if="pvpTotals && pvpTotals.hk" class="nav-badge">{{ fmtNum(pvpTotals.hk) }}</span>
+        </button>
         <button :class="{ active: tab === 'changelog' }" @click="tab = 'changelog'">
           Changelog
         </button>
@@ -2055,6 +2058,263 @@
         </div>
       </section>
 
+      <!-- ================= PVP ================= -->
+      <section v-show="tab === 'pvp'">
+        <div class="panel">
+          <h2 class="panel-title">PvP</h2>
+          <p class="muted">
+            Munkeklubben on the battlefield — honor, honorable kills, kill feed,
+            battleground results and where we fight. Data comes from the addon
+            in game (honor, HK, scoreboard) and the combat log.
+          </p>
+
+          <p v-if="pvpError" class="error">{{ pvpError }}</p>
+          <p v-else-if="!pvpLoaded" class="muted">Loading PvP data…</p>
+
+          <template v-else>
+            <!-- guild totals -->
+            <div class="dash" v-if="pvpTotals">
+              <div class="dash-card">
+                <span class="dash-num">{{ fmtNum(pvpTotals.honor) }}</span>
+                <span class="dash-label">Guild honor</span>
+              </div>
+              <div class="dash-card">
+                <span class="dash-num">{{ fmtNum(pvpTotals.hk) }}</span>
+                <span class="dash-label">Honorable kills</span>
+              </div>
+              <div class="dash-card">
+                <span class="dash-num">{{ fmtNum(pvpTotals.kills) }}</span>
+                <span class="dash-label">Killing blows</span>
+              </div>
+              <div class="dash-card">
+                <span class="dash-num">{{ fmtNum(pvpTotals.deaths) }}</span>
+                <span class="dash-label">Deaths</span>
+              </div>
+              <div class="dash-card">
+                <span class="dash-num">{{ pvpTotals.bg_wins }}/{{ pvpTotals.bg_wins + pvpTotals.bg_losses }}</span>
+                <span class="dash-label">BG wins</span>
+              </div>
+            </div>
+
+            <!-- my own record -->
+            <div class="pvp-me" v-if="pvpMe && pvpMe.reported">
+              <h3 class="guide-h4">⚔️ Your record — {{ pvpMe.stats.name }}</h3>
+              <div class="pvp-me-grid">
+                <span>Honor <b>{{ fmtNum(pvpMe.stats.honor) }}</b></span>
+                <span>Today <b>{{ fmtNum(pvpMe.stats.honor_today) }}</b></span>
+                <span>HK <b>{{ fmtNum(pvpMe.stats.hk) }}</b></span>
+                <span v-if="pvpMe.stats.rank_name">Rank <b>{{ pvpMe.stats.rank_name }}</b></span>
+                <span>K/D <b>{{ pvpMe.stats.kd_ratio ? pvpMe.stats.kd_ratio.toFixed(2) : '—' }}</b></span>
+                <span>BGs <b>{{ pvpMe.stats.bg_wins }}W / {{ pvpMe.stats.bg_losses }}L</b></span>
+              </div>
+              <div class="pvp-me-cols" v-if="pvpMe.nemesis.length || pvpMe.prey.length">
+                <div>
+                  <span class="pvp-mini-title">😈 Your nemesis</span>
+                  <span v-for="n in pvpMe.nemesis" :key="'n'+n.name" class="pvp-chip bad">
+                    {{ n.name }} ×{{ n.kills }}
+                  </span>
+                  <span v-if="!pvpMe.nemesis.length" class="muted small">Nobody has killed you yet.</span>
+                </div>
+                <div>
+                  <span class="pvp-mini-title">🎯 Your prey</span>
+                  <span v-for="n in pvpMe.prey" :key="'p'+n.name" class="pvp-chip good">
+                    {{ n.name }} ×{{ n.kills }}
+                  </span>
+                  <span v-if="!pvpMe.prey.length" class="muted small">No kills recorded yet.</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="guide-chips">
+              <button v-for="s in pvpSections" :key="s.id" class="chip"
+                      :class="{ active: pvpTab === s.id }"
+                      @click="pvpTab = s.id">{{ s.name }}</button>
+            </div>
+
+            <!-- LEADERBOARD -->
+            <template v-if="pvpTab === 'board'">
+              <details class="gsec" open>
+                <summary class="guide-h4">Honor leaderboard</summary>
+                <p class="ah-note">
+                  Ranked by lifetime honor. HK = honorable kills, KB = killing
+                  blows, K/D from battleground scoreboards.
+                </p>
+                <p v-if="!pvpLeaderboard.length" class="muted">
+                  No PvP data yet — log in with the addon and the helper running.
+                </p>
+                <table v-else class="guide-table">
+                  <thead>
+                    <tr><th>#</th><th>Character</th><th class="num">Honor</th>
+                    <th class="num">Today</th><th class="num">HK</th><th>Rank</th>
+                    <th class="num">KB</th><th class="num">Deaths</th><th class="num">K/D</th>
+                    <th class="num">BGs</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(r, i) in pvpLeaderboard" :key="r.name + r.realm">
+                      <td class="muted">{{ i + 1 }}</td>
+                      <td>
+                        <b :style="{ color: pvpClassColor(r.class) }">{{ r.name }}</b>
+                        <span class="muted small" v-if="r.level"> · {{ r.level }}</span>
+                      </td>
+                      <td class="num nowrap ah-gold">{{ fmtNum(r.honor) }}</td>
+                      <td class="num nowrap">{{ r.honor_today ? '+' + fmtNum(r.honor_today) : '—' }}</td>
+                      <td class="num">{{ fmtNum(r.hk) }}</td>
+                      <td class="nowrap">{{ r.rank_name || '—' }}</td>
+                      <td class="num">{{ fmtNum(r.kb) }}</td>
+                      <td class="num">{{ fmtNum(r.deaths) }}</td>
+                      <td class="num nowrap">{{ r.kd_ratio ? r.kd_ratio.toFixed(2) : '—' }}</td>
+                      <td class="num nowrap">{{ r.bg_wins }}W/{{ r.bg_losses }}L</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+
+              <!-- nemesis / prey boards -->
+              <div class="pvp-two" v-if="pvpNemesis.length || pvpPrey.length">
+                <details class="gsec" open>
+                  <summary class="guide-h4">😈 Guild nemesis — who kills us most</summary>
+                  <p v-if="!pvpNemesis.length" class="muted">No deaths recorded yet.</p>
+                  <ul v-else class="pvp-list">
+                    <li v-for="n in pvpNemesis" :key="'gn'+n.name">
+                      <span>{{ n.name }}</span><b>{{ n.kills }}×</b>
+                    </li>
+                  </ul>
+                </details>
+                <details class="gsec" open>
+                  <summary class="guide-h4">🎯 Guild prey — who we kill most</summary>
+                  <p v-if="!pvpPrey.length" class="muted">No kills recorded yet.</p>
+                  <ul v-else class="pvp-list">
+                    <li v-for="n in pvpPrey" :key="'gp'+n.name">
+                      <span>{{ n.name }}</span><b>{{ n.kills }}×</b>
+                    </li>
+                  </ul>
+                </details>
+              </div>
+            </template>
+
+            <!-- KILL FEED -->
+            <template v-else-if="pvpTab === 'kills'">
+              <details class="gsec" open>
+                <summary class="guide-h4">Kill feed — witnessed in game</summary>
+                <p class="ah-note">
+                  Kills and deaths the addon saw in your combat log. Scope is
+                  "what happened near you", not the whole server.
+                </p>
+                <p v-if="!pvpKills.length" class="muted">
+                  No kills recorded yet — go fight someone.
+                </p>
+                <ul v-else class="pvp-feed">
+                  <li v-for="(k, i) in pvpKills" :key="i" :class="{ death: k.death }">
+                    <span class="pvp-feed-icon">{{ k.death ? '💀' : '⚔️' }}</span>
+                    <span class="pvp-feed-text">
+                      <template v-if="k.death">
+                        <b>{{ k.killer }}</b> killed you
+                      </template>
+                      <template v-else>
+                        <b>{{ k.killer }}</b> killed <b>{{ k.victim }}</b>
+                      </template>
+                    </span>
+                    <span class="pvp-feed-zone muted" v-if="k.zone">{{ k.zone }}</span>
+                    <span class="pvp-feed-when muted">{{ fmtAgo(k.at) }}</span>
+                  </li>
+                </ul>
+              </details>
+            </template>
+
+            <!-- BATTLEGROUNDS -->
+            <template v-else-if="pvpTab === 'bgs'">
+              <details class="gsec" open>
+                <summary class="guide-h4">Battlegrounds — {{ pvpBGStats.wins }}W / {{ pvpBGStats.losses }}L
+                  <span v-if="pvpBGStats.total" class="muted">({{ pvpBGStats.winPct }}% win)</span></summary>
+                <p class="ah-note">
+                  Captured when you leave a battleground: map, win/loss, your
+                  killing blows and deaths from the scoreboard.
+                </p>
+                <p v-if="!pvpBattlegrounds.length" class="muted">
+                  No battlegrounds recorded yet.
+                </p>
+                <table v-else class="guide-table">
+                  <thead>
+                    <tr><th>When</th><th>Map</th><th>Result</th>
+                    <th class="num">KB</th><th class="num">Deaths</th><th>Player</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(b, i) in pvpBattlegrounds" :key="i">
+                      <td class="muted nowrap">{{ fmtAgo(b.at) }}</td>
+                      <td>{{ b.map }}</td>
+                      <td>
+                        <span :class="b.result === 'win' ? 'pvp-win' : 'pvp-loss'">
+                          {{ b.result === 'win' ? 'WIN' : 'LOSS' }}
+                        </span>
+                      </td>
+                      <td class="num">{{ b.kb }}</td>
+                      <td class="num">{{ b.deaths }}</td>
+                      <td class="muted">{{ b.name }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+            </template>
+
+            <!-- ZONES -->
+            <template v-else-if="pvpTab === 'zones'">
+              <details class="gsec" open>
+                <summary class="guide-h4">Where the guild fights</summary>
+                <p class="ah-note">
+                  Zones ranked by kills + deaths the addon witnessed. Green =
+                  kills we made, red = deaths we suffered.
+                </p>
+                <p v-if="!pvpZones.length" class="muted">
+                  No zone data yet — kills and deaths fill this in.
+                </p>
+                <div v-else class="pvp-zones">
+                  <div v-for="z in pvpZones" :key="z.zone" class="pvp-zone">
+                    <span class="pvp-zone-name">{{ z.zone }}</span>
+                    <div class="pvp-zone-bars">
+                      <div class="pvp-zone-bar good"
+                           :style="{ width: ((z.kills / pvpZoneMax) * 100) + '%' }"
+                           :title="z.kills + ' kills'"></div>
+                      <div class="pvp-zone-bar bad"
+                           :style="{ width: ((z.deaths / pvpZoneMax) * 100) + '%' }"
+                           :title="z.deaths + ' deaths'"></div>
+                    </div>
+                    <span class="pvp-zone-nums">
+                      <b class="pvp-win">{{ z.kills }}</b> / <b class="pvp-loss">{{ z.deaths }}</b>
+                    </span>
+                  </div>
+                </div>
+              </details>
+            </template>
+
+            <!-- READINESS -->
+            <template v-else-if="pvpTab === 'ready'">
+              <details class="gsec" open>
+                <summary class="guide-h4">PvP readiness — gear gaps</summary>
+                <p class="ah-note">
+                  Flags empty gear slots and slots far below a character's own
+                  average item level. Honest limit: the addon sends slot + ilvl
+                  only — no enchant or gem data — so this is a gear check, not a
+                  full audit.
+                </p>
+                <p v-if="!pvpReadiness.length" class="muted">
+                  Every synced character has all slots filled. 🎉
+                </p>
+                <div v-else class="pvp-ready">
+                  <div v-for="r in pvpReadiness" :key="r.name" class="pvp-ready-row">
+                    <span class="pvp-ready-name" :style="{ color: pvpClassColor(r.class) }">
+                      {{ r.name }} <span class="muted small">· {{ r.level }} · avg {{ r.avg_ilvl }}</span>
+                    </span>
+                    <span class="pvp-ready-issues">
+                      <span v-for="(iss, i) in r.issues" :key="i" class="pvp-chip bad">{{ iss }}</span>
+                    </span>
+                  </div>
+                </div>
+              </details>
+            </template>
+          </template>
+        </div>
+      </section>
+
       <!-- ================= ANNOUNCEMENTS ================= -->
       <section v-show="tab === 'news'">
         <div class="panel">
@@ -3071,6 +3331,13 @@ export default {
       goldLiveTimer: null, // auto-refresh while the Gold tab is open
       goldHealth: null, // {api, helper, ah}
       goldLoaded: false,
+      // --- PvP tab ---
+      pvp: null, // {leaderboard, kills, nemesis, prey, battlegrounds, zones, readiness, totals}
+      pvpTab: "board", // board | kills | bgs | zones | ready
+      pvpError: "",
+      pvpLoaded: false,
+      pvpMe: null, // my own record (member token)
+      pvpTimer: null,
       guildError: false,
       announcements: null,
       annError: false,
@@ -3204,6 +3471,7 @@ export default {
   beforeUnmount() {
     if (this.presenceTimer) clearInterval(this.presenceTimer);
     if (this.helperTimer) clearInterval(this.helperTimer);
+    if (this.pvpTimer) clearInterval(this.pvpTimer);
     this.stopPulseLive();
     this.stopGoldLive();
   },
@@ -3517,6 +3785,58 @@ export default {
         { id: "buy", name: `Buy list${this.goldBuy.length ? " (" + this.goldBuy.filter(b => !b.done).length + ")" : ""}` },
         { id: "ledger", name: "Ledger" },
       ];
+    },
+    // PvP tab sections.
+    pvpSections() {
+      return [
+        { id: "board", name: "Leaderboard" },
+        { id: "kills", name: `Kill feed${this.pvpKills.length ? " (" + this.pvpKills.length + ")" : ""}` },
+        { id: "bgs", name: `Battlegrounds${this.pvpBGStats.total ? " (" + this.pvpBGStats.total + ")" : ""}` },
+        { id: "zones", name: "Zones" },
+        { id: "ready", name: `Readiness${this.pvpReadiness.length ? " ⚠" + this.pvpReadiness.length : ""}` },
+      ];
+    },
+    pvpTotals() {
+      return (this.pvp && this.pvp.totals) || null;
+    },
+    pvpKills() {
+      return (this.pvp && this.pvp.kills) || [];
+    },
+    pvpLeaderboard() {
+      return (this.pvp && this.pvp.leaderboard) || [];
+    },
+    pvpNemesis() {
+      return (this.pvp && this.pvp.nemesis) || [];
+    },
+    pvpPrey() {
+      return (this.pvp && this.pvp.prey) || [];
+    },
+    pvpBattlegrounds() {
+      return (this.pvp && this.pvp.battlegrounds) || [];
+    },
+    pvpZones() {
+      return (this.pvp && this.pvp.zones) || [];
+    },
+    pvpReadiness() {
+      return (this.pvp && this.pvp.readiness) || [];
+    },
+    // Battleground win/loss summary across every recorded match.
+    pvpBGStats() {
+      const rows = this.pvpBattlegrounds;
+      let wins = 0, losses = 0, kb = 0, deaths = 0;
+      for (const b of rows) {
+        if (b.result === "win") wins++; else losses++;
+        kb += b.kb || 0;
+        deaths += b.deaths || 0;
+      }
+      return {
+        total: rows.length, wins, losses, kb, deaths,
+        winPct: rows.length ? Math.round((wins / rows.length) * 100) : 0,
+      };
+    },
+    // Biggest zone by total activity (for the heatmap bar widths).
+    pvpZoneMax() {
+      return this.pvpZones.reduce((m, z) => Math.max(m, (z.kills || 0) + (z.deaths || 0)), 1);
     },
     // Flips after the demand + minimum-profit filters.
     goldFlipRows() {
@@ -4158,6 +4478,41 @@ export default {
       if (this.craftFilter === f) return;
       this.craftFilter = f;
       this.loadCraftPlan();
+    },
+    // --- PvP tab ---------------------------------------------------------
+    // One public call returns the whole page. Live mode re-pulls every 20s
+    // while the tab is open so the kill feed stays fresh.
+    async loadPvp() {
+      this.pvpError = "";
+      try {
+        this.pvp = await api.pvp();
+        this.pvpLoaded = true;
+      } catch (e) {
+        console.error("loadPvp failed:", e);
+        if (!this.pvpLoaded) this.pvpError = "Could not load the PvP data.";
+      }
+      // my own record (needs a member token)
+      if (this.postToken && this.activeCharacter) {
+        try {
+          this.pvpMe = await api.pvpMe(this.activeCharacter, this.postToken);
+        } catch {
+          this.pvpMe = null;
+        }
+      }
+      this.startPvpLive();
+    },
+    startPvpLive() {
+      this.stopPvpLive();
+      this.pvpTimer = setInterval(() => {
+        if (this.tab === "pvp" && !document.hidden) this.loadPvp();
+      }, 20000);
+    },
+    stopPvpLive() {
+      if (this.pvpTimer) { clearInterval(this.pvpTimer); this.pvpTimer = null; }
+    },
+    // Class colour for a leaderboard row (falls back to gold).
+    pvpClassColor(cls) {
+      return CLASS_COLORS[this.classSlug(cls)] || "var(--gold-bright)";
     },
     // --- Gold tab --------------------------------------------------------
     // Live mode: while the Gold tab is open, re-pull every 30s so flips /
@@ -9529,5 +9884,109 @@ footer {
   }
   .rail-item { width: auto; flex: none; }
   .guide-progress { display: none; }
+}
+
+/* ================= PvP tab ================= */
+.pvp-me {
+  margin: 1rem 0;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.pvp-me-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.4rem;
+  margin: 0.5rem 0;
+  font-size: 0.92rem;
+}
+.pvp-me-grid b { color: var(--gold-bright); }
+.pvp-me-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-top: 0.6rem;
+}
+.pvp-mini-title {
+  display: block;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+.pvp-chip {
+  display: inline-block;
+  padding: 0.12rem 0.5rem;
+  margin: 0 0.3rem 0.3rem 0;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  border: 1px solid var(--line);
+}
+.pvp-chip.good { color: #7ee787; border-color: rgba(126, 231, 135, 0.4); }
+.pvp-chip.bad { color: #ff7b72; border-color: rgba(255, 123, 114, 0.4); }
+.pvp-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.pvp-list { list-style: none; padding: 0; margin: 0.4rem 0 0; max-width: 320px; }
+.pvp-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+.pvp-list li b { color: var(--gold-bright); }
+.pvp-feed { list-style: none; padding: 0; margin: 0.4rem 0 0; }
+.pvp-feed li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.4rem 0.2rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+.pvp-feed li.death { background: rgba(255, 123, 114, 0.06); }
+.pvp-feed-icon { flex: none; }
+.pvp-feed-text { flex: 1; }
+.pvp-feed-text b { color: var(--gold-bright); }
+.pvp-feed li.death .pvp-feed-text b:last-child { color: #ff7b72; }
+.pvp-feed-zone { font-size: 0.8rem; }
+.pvp-feed-when { font-size: 0.78rem; white-space: nowrap; }
+.pvp-win { color: #7ee787; font-weight: 600; }
+.pvp-loss { color: #ff7b72; font-weight: 600; }
+.pvp-zones { margin-top: 0.5rem; }
+.pvp-zone {
+  display: grid;
+  grid-template-columns: 160px 1fr 70px;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.3rem 0;
+  font-size: 0.88rem;
+}
+.pvp-zone-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pvp-zone-bars { display: flex; flex-direction: column; gap: 2px; }
+.pvp-zone-bar { height: 7px; border-radius: 3px; min-width: 2px; }
+.pvp-zone-bar.good { background: #7ee787; }
+.pvp-zone-bar.bad { background: #ff7b72; }
+.pvp-zone-nums { text-align: right; white-space: nowrap; }
+.pvp-ready { margin-top: 0.5rem; }
+.pvp-ready-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.pvp-ready-name { font-weight: 600; min-width: 180px; }
+.pvp-ready-issues { flex: 1; }
+@media (max-width: 720px) {
+  .pvp-me-cols, .pvp-two { grid-template-columns: 1fr; }
+  .pvp-zone { grid-template-columns: 110px 1fr 60px; }
 }
 </style>

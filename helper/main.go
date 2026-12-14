@@ -47,7 +47,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.8"
+const version = "0.8.9"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -79,6 +79,15 @@ var ahScanRe = regexp.MustCompile(`\[?"ahScanJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`
 
 // Matches ["snipeJSON"]="..." (live browse-poll prices for watched items).
 var snipeRe = regexp.MustCompile(`\[?"snipeJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["pvpJSON"]="..." (own honor/HK/rank/BG/zone payload).
+var pvpRe = regexp.MustCompile(`\[?"pvpJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["pvpKillsJSON"]="..." (witnessed kill feed).
+var pvpKillsRe = regexp.MustCompile(`\[?"pvpKillsJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
+
+// Matches ["pvpBGJSON"]="..." (battleground results).
+var pvpBGRe = regexp.MustCompile(`\[?"pvpBGJSON"?\]\s*=\s*"((?:\\.|[^"\\])*)"`)
 
 // Matches ["ahOpen"]=true / false (is the in-game AH window open).
 var ahOpenRe = regexp.MustCompile(`\[?"ahOpen"?\]\s*=\s*(true|false)`)
@@ -1087,6 +1096,27 @@ func main() {
 		// 9. Sniper live prices (Gold tab) — helper only
 		if sn, err := extractField(content, snipeRe, "snipeJSON"); err == nil && strings.TrimSpace(sn) != "" {
 			if err := postField("snipeJSON", "/api/v1/ah/sniper/seen", sn); err != nil {
+				return
+			}
+		}
+
+		// 10. PvP own stats (honor/HK/rank/BG/zone heatmap) — helper only
+		if pvp, err := extractField(content, pvpRe, "pvpJSON"); err == nil && strings.TrimSpace(pvp) != "" {
+			if err := postField("pvpJSON", "/api/v1/pvp/stats", pvp); err != nil {
+				return
+			}
+		}
+
+		// 11. PvP kill feed (witnessed kills/deaths) — helper only
+		if pk, err := extractField(content, pvpKillsRe, "pvpKillsJSON"); err == nil && strings.TrimSpace(pk) != "" {
+			if err := postField("pvpKillsJSON", "/api/v1/pvp/kills", pk); err != nil {
+				return
+			}
+		}
+
+		// 12. PvP battleground results — helper only
+		if pbg, err := extractField(content, pvpBGRe, "pvpBGJSON"); err == nil && strings.TrimSpace(pbg) != "" {
+			if err := postField("pvpBGJSON", "/api/v1/pvp/battlegrounds", pbg); err != nil {
 				return
 			}
 		}

@@ -26,11 +26,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.79"
+const version = "0.8.80"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.8.8"
+const helperVersion = "0.8.9"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -172,6 +172,14 @@ func main() {
 		// website can show failures instead of hiding them in helper.log
 		api.POST("/helper/report", requireToken(db), func(c *gin.Context) { helperReport(c, db) })
 		api.GET("/helper/status", requireToken(db), func(c *gin.Context) { helperStatusGet(c, db) })
+
+		// PvP: honor/HK leaderboard, kill feed, nemesis/prey, battlegrounds,
+		// zone heatmap, gear readiness. Reads public, writes member token.
+		api.GET("/pvp", func(c *gin.Context) { pvpData(c, db) })
+		api.GET("/pvp/me", requireToken(db), func(c *gin.Context) { pvpMe(c, db) })
+		api.POST("/pvp/stats", requireToken(db), func(c *gin.Context) { pvpStatsPost(c, db) })
+		api.POST("/pvp/kills", requireToken(db), func(c *gin.Context) { pvpKillsPost(c, db) })
+		api.POST("/pvp/battlegrounds", requireToken(db), func(c *gin.Context) { pvpBGPost(c, db) })
 
 		// Guild Board: crafting orders + events (reads public, writes member token)
 		api.GET("/board", func(c *gin.Context) { boardData(c, db) })
@@ -548,7 +556,54 @@ func migrate(db *sql.DB) error {
 			level  INTEGER NOT NULL,
 			at     TEXT NOT NULL DEFAULT (datetime('now'))
 		);
-		CREATE INDEX IF NOT EXISTS idx_levelups_at ON level_ups (at DESC);`)
+		CREATE INDEX IF NOT EXISTS idx_levelups_at ON level_ups (at DESC);
+		-- PvP: one row per character, overwritten on every sync.
+		CREATE TABLE IF NOT EXISTS pvp_stats (
+			name          TEXT NOT NULL,
+			realm         TEXT NOT NULL DEFAULT '',
+			token_id      INTEGER NOT NULL DEFAULT 0,
+			honor         INTEGER NOT NULL DEFAULT 0,
+			honor_today   INTEGER NOT NULL DEFAULT 0,
+			honor_session INTEGER NOT NULL DEFAULT 0,
+			hk            INTEGER NOT NULL DEFAULT 0,
+			hk_session    INTEGER NOT NULL DEFAULT 0,
+			rank          INTEGER NOT NULL DEFAULT 0,
+			rank_name     TEXT NOT NULL DEFAULT '',
+			bg_wins       INTEGER NOT NULL DEFAULT 0,
+			bg_losses     INTEGER NOT NULL DEFAULT 0,
+			kb            INTEGER NOT NULL DEFAULT 0,
+			deaths        INTEGER NOT NULL DEFAULT 0,
+			zones         TEXT NOT NULL DEFAULT '{}',
+			updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+			PRIMARY KEY (name, realm)
+		);
+		-- PvP kill feed: witnessed kills/deaths. UNIQUE makes re-sends idempotent.
+		CREATE TABLE IF NOT EXISTS pvp_kills (
+			id       INTEGER PRIMARY KEY AUTOINCREMENT,
+			killer   TEXT NOT NULL,
+			victim   TEXT NOT NULL,
+			zone     TEXT NOT NULL DEFAULT '',
+			death    INTEGER NOT NULL DEFAULT 0,
+			token_id INTEGER NOT NULL DEFAULT 0,
+			at       TEXT NOT NULL DEFAULT (datetime('now')),
+			UNIQUE (killer, victim, at)
+		);
+		CREATE INDEX IF NOT EXISTS idx_pvpkills_at ON pvp_kills (at DESC);
+		-- PvP battleground results.
+		CREATE TABLE IF NOT EXISTS pvp_battlegrounds (
+			id       INTEGER PRIMARY KEY AUTOINCREMENT,
+			name     TEXT NOT NULL,
+			realm    TEXT NOT NULL DEFAULT '',
+			map      TEXT NOT NULL,
+			result   TEXT NOT NULL DEFAULT 'loss',
+			kb       INTEGER NOT NULL DEFAULT 0,
+			deaths   INTEGER NOT NULL DEFAULT 0,
+			honor    INTEGER NOT NULL DEFAULT 0,
+			token_id INTEGER NOT NULL DEFAULT 0,
+			at       TEXT NOT NULL DEFAULT (datetime('now')),
+			UNIQUE (name, map, at)
+		);
+		CREATE INDEX IF NOT EXISTS idx_pvpbg_at ON pvp_battlegrounds (at DESC);`)
 	if err != nil {
 		return err
 	}

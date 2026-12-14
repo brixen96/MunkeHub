@@ -74,7 +74,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.79";
+export const WEB_VERSION = "0.8.80";
 
 export const api = {
 	health: () => fetch("/health").then((r) => r.json()),
@@ -349,4 +349,11 @@ export const api = {
 	goldSniperAppraise: (itemId) => get(`/gold/sniper/appraise?item_id=${itemId}`),
 	// Connection health: API / helper / in-game AH (3-dot indicator).
 	goldHealth: () => get("/gold/health"),
+	// PvP: leaderboard, kill feed, nemesis/prey, battlegrounds, zones, readiness.
+	pvp: () => get("/pvp"),
+	// My own PvP record + personal nemesis/prey (member token required).
+	pvpMe: (name, token) =>
+		fetch(`/api/v1/pvp/me?name=${encodeURIComponent(name)}`, {
+			headers: token ? { Authorization: "Bearer " + token } : {},
+		}).then((r) => (r.ok ? r.json() : null)),
 };

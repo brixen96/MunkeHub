@@ -711,3 +711,110 @@ reports every 60 s, so two missed reports means it stopped.
 | API unreachable | helper logs it, last good row stays intact |
 | Local probe down, API up | badge shows `synced 1m ago` + `reported via the API (not this PC)` |
 | Local probe up | badge shows `live` (local wins) |
+
+---
+
+## ?? PvP page (v0.8.80)
+
+Munkeklubben is a PVP guild, so the site gets a PvP tab: honor leaderboard,
+kill feed, nemesis/prey boards, battleground results, zone heatmap and a gear
+readiness check.
+
+### What the client actually gives us
+
+Verified by grepping the installed addons in `_forever_\Interface\AddOns`:
+
+| Data | API / event | Proof |
+|---|---|---|
+| Honor balance | `C_CurrencyInfo.GetCurrencyInfo(1792)` | `Headhunter_altar\Core.lua:1055` |
+| Lifetime HK + highest rank | `GetPVPLifetimeStats("player")` | `Spy\SpyStats.lua:93` |
+| Session HK + honor | `GetPVPSessionStats()` | `Headhunter_altar\Core.lua:1062` |
+| Rank name | `GetPVPRankInfo(rank, unit)` | `Leatrix_Plus.lua:2981` |
+| BG scoreboard (KB, deaths) | `C_PvP.GetScoreInfo(i)` + `GetNumBattlefieldScores` | `Plater.lua:11815` |
+| BG winner | `GetBattlefieldWinner()` | `DBM-Core.lua` |
+| BG status change | `UPDATE_BATTLEFIELD_STATUS` | `DBM-Core.lua:3419` |
+| Honor gain | `CHAT_MSG_COMBAT_HONOR_GAIN` | `Headhunter_altar\Core.lua:1377` |
+| HK counter change | `PLAYER_PVP_KILLS_CHANGED` | `Headhunter_altar\Core.lua:1297` |
+
+### ?? What does NOT exist on Forever
+
+| Thing | Why |
+|---|---|
+| Classic PvP rank **titles** (`UnitPVPRank`) | Spy's own comment: *"The Classic PvP ranks (UnitPVPRank) do not exist on Forever."* |
+| Arena teams / rated brackets | Only stubs in `Details\luaserver.lua` |
+| World PvP objectives | `GetNumWorldPVPAreas` = 0 usages |
+| `COMBAT_LOG_EVENT_UNFILTERED` | **Blocked for addons** on this client (Headhunter says so) |
+
+### Kill feed: parsing the combat log chat tab
+
+Because the combat log event API is blocked, the addon hooks every chat
+frame's `AddMessage` (the same trick `Headhunter_altar` uses) and parses
+`PARTY_KILL` lines. Unit links carry GUIDs, so the killer and victim are
+identified in any client language:
+
+```
+|Hunit:Player-6951-00EB3BEC:Brix|h[Brix]|h killed |Hunit:Player-6951-00AB1234:Grok|h[Grok]|h.
+```
+
+Scope is **"kills I witnessed"** — combat log range, not server-wide. That is
+exactly what a guild page wants.
+
+### Tables
+
+```sql
+CREATE TABLE IF NOT EXISTS pvp_stats (          -- one row per character
+    name, realm, token_id,
+    honor, honor_today, honor_session,
+    hk, hk_session, rank, rank_name,
+    bg_wins, bg_losses, kb, deaths,
+    zones TEXT,                                  -- {"Durotar":[12,3],...}
+    updated_at,
+    PRIMARY KEY (name, realm)
+);
+CREATE TABLE IF NOT EXISTS pvp_kills (           -- witnessed kills/deaths
+    id, killer, victim, zone, death, token_id, at,
+    UNIQUE (killer, victim, at)                  -- re-sends are idempotent
+);
+CREATE TABLE IF NOT EXISTS pvp_battlegrounds (   -- BG results
+    id, name, realm, map, result, kb, deaths, honor, token_id, at,
+    UNIQUE (name, map, at)
+);
+```
+
+### Endpoints
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /api/v1/pvp` | public | whole page: leaderboard, kills, nemesis, prey, BGs, zones, readiness, totals |
+| `GET /api/v1/pvp/me?name=` | member token | my own record + personal nemesis/prey |
+| `POST /api/v1/pvp/stats` | member token | honor/HK/rank/BG/zone payload |
+| `POST /api/v1/pvp/kills` | member token | witnessed kill feed (idempotent) |
+| `POST /api/v1/pvp/battlegrounds` | member token | BG results (idempotent) |
+
+### Addon side
+
+| Piece | Detail |
+|---|---|
+| `BuildPvpJSON()` | honor, today's honor (baselined at first sync of the day), HK, rank, BG counters, zone heatmap |
+| `BuildPvpKillsJSON()` | rolling 60-entry kill buffer |
+| `BuildPvpBGJSON()` | rolling 30-entry BG buffer |
+| `HookCombatLog()` | hooks the shared `AddMessage` widget method + every chat frame |
+| `OnCombatLogText()` | parses `PARTY_KILL` lines, dedupes within 5 s |
+| `FinishBattleground()` | on leaving a BG: reads the scoreboard, records win/loss |
+| Events | `PLAYER_PVP_KILLS_CHANGED`, `CHAT_MSG_COMBAT_HONOR_GAIN`, `UPDATE_BATTLEFIELD_SCORE`, `UPDATE_BATTLEFIELD_STATUS`, `ZONE_CHANGED` |
+
+### Readiness check — honest limits
+
+The addon sends **slot + ilvl + quality only** — no enchant or gem data. So
+the readiness check flags:
+
+- **empty slots** (missing from the gear array)
+- **slots below 70% of the character's own average ilvl**
+
+It is a gear check, not a full audit. Do not claim more.
+
+### Website side
+
+`pvpSections` chips: Leaderboard · Kill feed · Battlegrounds · Zones ·
+Readiness. Live mode re-pulls every 20 s while the tab is open. The nav badge
+shows guild HK.
