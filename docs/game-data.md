@@ -458,3 +458,44 @@ toast + sound (once per item per 5 min)
 **API change:** `GET /gold/sniper/ids` now returns `targets` alongside `ids`.
 Targets are converted gold → copper (`math.Round(target * 10000)`) so the addon
 compares in the same unit as `buyoutAmount`.
+
+---
+
+## 🩺 Helper health badge (v0.8.76)
+
+The helper runs hidden with no window, so there was no way to tell whether it
+was working. It now serves its own state on the loopback token server, and the
+website shows a badge in the header.
+
+```
+helper (hidden)                          browser
+  │                                        │
+  │  GET 127.0.0.1:4714/status             │
+  │ <──────────────────────────────────────┤  probeHelperStatus()
+  │                                        │
+  └─ {ok, version, file, api, sync_count,  │
+      last_sync_at, last_sync_age_seconds, │
+      last_sync_ok, last_error,            │
+      last_error_endpoint, uptime_seconds} │
+                                           ▼
+                              .helper-badge (header)
+```
+
+| Piece | Detail |
+|---|---|
+| `helperState` | Mutex-guarded struct in `helper/main.go`. Written by the sync loop, read by the HTTP handler. |
+| `recordSync()` | Called after a successful file sync — sets `last_sync_at`, `sync_count++`. |
+| `recordError(endpoint, err)` | Called from `postField` on any failed POST — stores the message and endpoint. |
+| `GET /status` | Same CORS + loopback-only rules as `/token`. **Never includes the token.** |
+| `.helper-badge` | Green dot + "synced 12s ago" when healthy; red dot + "sync failed" when not. |
+| Tooltip | Version, watched file, API address, sync count, last sync time, last error. |
+
+**Privacy:** the endpoint binds `127.0.0.1` only, so nothing on the LAN or the
+internet can reach it. The badge is `v-if="helperStatus"` — guild members on
+the public link never see it, because Chrome's Private Network Access policy
+blocks a public page from fetching loopback.
+
+**Verified:** healthy helper → `last_sync_ok: true, sync_count: 1`; bad token →
+`last_sync_ok: false, last_error: "API 401: invalid token",
+last_error_endpoint: "/api/v1/characters"`. Both states confirmed in the
+browser (green "synced 1m ago", red "sync failed").

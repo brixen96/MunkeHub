@@ -42,11 +42,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.5"
+const version = "0.8.6"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -583,6 +584,78 @@ func injectSnipeWanted(apiURL, token, path string) {
 	logf("snipe: injected %d wanted ids (%d with targets)", len(out.IDs), len(out.Targets))
 }
 
+// --- live status (served on 127.0.0.1:4714/status) --------------------------
+//
+// The helper runs hidden with no window, so until now there was no way to see
+// whether it was healthy. The website probes /status on load and shows a
+// "helper online" badge with the last sync time and any recent error.
+//
+// Everything here is guarded by one mutex: the sync loop writes, the HTTP
+// handler reads.
+
+type helperState struct {
+	mu sync.Mutex
+
+	startedAt time.Time
+	filePath  string
+	apiURL    string
+
+	lastSyncAt   time.Time
+	lastSyncOK   bool
+	lastError    string
+	lastErrorAt  time.Time
+	lastErrorEnd string // endpoint that failed
+
+	syncCount int
+}
+
+var hstate = &helperState{startedAt: time.Now()}
+
+// recordSync notes a successful file sync.
+func recordSync() {
+	hstate.mu.Lock()
+	defer hstate.mu.Unlock()
+	hstate.lastSyncAt = time.Now()
+	hstate.lastSyncOK = true
+	hstate.syncCount++
+}
+
+// recordError notes a failed POST so the website can show what broke.
+func recordError(endpoint string, err error) {
+	hstate.mu.Lock()
+	defer hstate.mu.Unlock()
+	hstate.lastSyncOK = false
+	hstate.lastError = err.Error()
+	hstate.lastErrorAt = time.Now()
+	hstate.lastErrorEnd = endpoint
+}
+
+// helperStatus is the JSON served on /status. Never includes the token.
+func helperStatus() map[string]any {
+	hstate.mu.Lock()
+	defer hstate.mu.Unlock()
+
+	out := map[string]any{
+		"ok":         true,
+		"version":    version,
+		"uptime_seconds": int64(time.Since(hstate.startedAt).Seconds()),
+		"file":       hstate.filePath,
+		"api":        hstate.apiURL,
+		"sync_count": hstate.syncCount,
+		"last_sync_ok": hstate.lastSyncOK,
+	}
+	if !hstate.lastSyncAt.IsZero() {
+		out["last_sync_at"] = hstate.lastSyncAt.UTC().Format(time.RFC3339)
+		out["last_sync_age_seconds"] = int64(time.Since(hstate.lastSyncAt).Seconds())
+	}
+	if hstate.lastError != "" {
+		out["last_error"] = hstate.lastError
+		out["last_error_endpoint"] = hstate.lastErrorEnd
+		out["last_error_at"] = hstate.lastErrorAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
 // startTokenServer serves the member's token on 127.0.0.1 so the MunkeHub
 // website can pick it up automatically — no more pasting tokens into the
 // browser. Loopback only: the listener binds 127.0.0.1, so nothing on the
@@ -591,6 +664,7 @@ func injectSnipeWanted(apiURL, token, path string) {
 // Endpoints:
 //   GET /token  -> {"token":"…","version":"0.8.0"}  (CORS: any localhost page)
 //   GET /health -> {"ok":true}
+//   GET /status -> live helper state (see helperStatus)
 func startTokenServer(token string) {
 	mux := http.NewServeMux()
 	cors := func(h http.HandlerFunc) http.HandlerFunc {
@@ -611,6 +685,10 @@ func startTokenServer(token string) {
 	mux.HandleFunc("/health", cors(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	mux.HandleFunc("/status", cors(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(helperStatus())
 	}))
 
 	ln, err := net.Listen("tcp", "127.0.0.1:4714")
@@ -777,6 +855,11 @@ func main() {
 			}
 		}
 	}
+	hstate.mu.Lock()
+	hstate.filePath = path
+	hstate.apiURL = *apiURL
+	hstate.mu.Unlock()
+
 	logf("watching: %s", path)
 	logf("API:      %s", *apiURL)
 	logf("version:  %s", version)
@@ -835,6 +918,7 @@ func main() {
 		took := time.Since(t0).Round(time.Millisecond)
 		if err != nil {
 			logf("%s: POST %s FAILED after %s: %v", field, endpoint, took, err)
+			recordError(endpoint, err)
 			return err
 		}
 		debugf("%s: POST %s ok (%d bytes, %s)", field, endpoint, len(payload), took)
@@ -924,6 +1008,7 @@ func main() {
 			}
 		}
 		lastMod, lastSize = info.ModTime(), info.Size()
+		recordSync()
 		logf("synced at %s", time.Now().Format("15:04:05"))
 	}
 

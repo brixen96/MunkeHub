@@ -30,6 +30,23 @@ export async function probeHelperToken() {
   }
 }
 
+// probeHelperStatus asks the local helper for its live state
+// (127.0.0.1:4714/status). Resolves null when no helper is running — same
+// Private Network Access caveat as probeHelperToken: this only works when the
+// site itself is on localhost.
+export async function probeHelperStatus() {
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 1500);
+    const res = await fetch("http://127.0.0.1:4714/status", { signal: ctl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 // takeTokenFromHash reads a token the helper put in the URL fragment
 // (<site>#token=…), then strips it from the address bar so it is not left in
 // history or copied when the member shares the link.
@@ -49,7 +66,7 @@ export function takeTokenFromHash() {
 }
 
 // Bump on every release — shown in the footer so Emil can verify versions.
-export const WEB_VERSION = "0.8.75";
+export const WEB_VERSION = "0.8.76";
 
 export const api = {
   health: () => fetch("/health").then((r) => r.json()),

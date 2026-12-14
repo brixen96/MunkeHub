@@ -2,6 +2,15 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.76",
+    date: "2026-12-14",
+    entries: [
+      "The helper now reports its own health. When you open the site on the same PC as the helper, a small badge in the header shows whether it is syncing, how long ago the last sync was, and the exact error if something failed.",
+      "Hover the badge to see the helper version, which SavedVariables file it watches, the API address and the sync count.",
+      "The badge only appears when the helper is reachable — guild members on the public link see nothing different.",
+    ],
+  },
+  {
     version: "0.8.75",
     date: "2026-12-13",
     entries: [

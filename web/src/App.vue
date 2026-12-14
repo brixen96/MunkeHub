@@ -111,6 +111,15 @@
             <option value="__guest__">👤 Guest — just browsing</option>
           </select>
         </div>
+
+        <!-- helper health: only visible when the local helper answers -->
+        <div v-if="helperStatus" class="helper-badge"
+             :class="helperStatus.last_sync_ok ? 'ok' : 'bad'"
+             :title="helperBadgeTitle">
+          <span class="hb-dot"></span>
+          <span class="hb-text">Helper</span>
+          <span class="hb-sub">{{ helperBadgeSub }}</span>
+        </div>
       </div>
       <nav class="tabs">
         <button :class="{ active: tab === 'roster' }" @click="tab = 'roster'; loadPulse()">
@@ -2809,7 +2818,7 @@
 </template>
 
 <script>
-import { api, WEB_VERSION, probeHelperToken, takeTokenFromHash } from "./api";
+import { api, WEB_VERSION, probeHelperToken, probeHelperStatus, takeTokenFromHash } from "./api";
 import { CHANGELOG } from "./changelog";
 import { GUIDES } from "./guides";
 import { RECIPES } from "./recipes";
@@ -3071,6 +3080,7 @@ export default {
       newBody: "",
       postToken: localStorage.getItem("munkehub_token") || "",
       tokenSource: localStorage.getItem("munkehub_token") ? "saved" : "", // "" | "saved" | "helper"
+      helperStatus: null, // live state from the local helper (127.0.0.1:4714/status)
       // --- who am I (site-wide identity) ---
       // The character this member plays. Stored on the token server-side and
       // mirrored in localStorage so the UI is instant on reload.
@@ -3134,6 +3144,9 @@ export default {
         localStorage.setItem("munkehub_token", helperToken);
       }
     }
+    // Helper health: only reachable when the site is on localhost. Null means
+    // "no helper here", which is normal for guild members on the public link.
+    this.helperStatus = await probeHelperStatus();
     // Identify me from the token: my characters + my RP profiles.
     if (this.postToken) this.loadRPMe();
     try {
@@ -3202,6 +3215,33 @@ export default {
     },
   },
   computed: {
+    // --- Helper badge ---------------------------------------------------
+    // Short text under "Helper": last sync age, or the failure reason.
+    helperBadgeSub() {
+      const h = this.helperStatus;
+      if (!h) return "";
+      if (!h.last_sync_ok && h.last_error) return "sync failed";
+      if (h.last_sync_age_seconds === undefined) return "waiting for first sync";
+      const s = h.last_sync_age_seconds;
+      if (s < 60) return "synced " + s + "s ago";
+      if (s < 3600) return "synced " + Math.floor(s / 60) + "m ago";
+      return "synced " + Math.floor(s / 3600) + "h ago";
+    },
+    helperBadgeTitle() {
+      const h = this.helperStatus;
+      if (!h) return "";
+      const lines = [
+        "MunkeHub helper v" + h.version,
+        "watching: " + (h.file || "?"),
+        "API: " + (h.api || "?"),
+        "syncs: " + (h.sync_count || 0),
+      ];
+      if (h.last_sync_at) lines.push("last sync: " + h.last_sync_at);
+      if (h.last_error) {
+        lines.push("last error (" + (h.last_error_endpoint || "?") + "): " + h.last_error);
+      }
+      return lines.join("\n");
+    },
     // --- Guild pulse ---------------------------------------------------
     // Filter chips: RP sources, Board sources, News. "all" shows everything.
     pulseFilters() {
@@ -5920,6 +5960,52 @@ body {
 .whoami-select option {
   background: #14131a;
   color: var(--ink);
+}
+
+/* ---------------- helper health badge (header) ---------------- */
+.helper-badge {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: default;
+}
+.helper-badge .hb-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.helper-badge.ok {
+  border-color: rgba(0, 255, 150, 0.35);
+  color: #7dffc4;
+}
+.helper-badge.ok .hb-dot {
+  background: #00ff96;
+  box-shadow: 0 0 6px rgba(0, 255, 150, 0.7);
+}
+.helper-badge.bad {
+  border-color: rgba(255, 68, 68, 0.45);
+  color: #ff8a8a;
+}
+.helper-badge.bad .hb-dot {
+  background: #ff4444;
+  box-shadow: 0 0 6px rgba(255, 68, 68, 0.7);
+}
+.helper-badge .hb-sub {
+  font-weight: 500;
+  color: var(--muted);
+}
+@media (max-width: 900px) {
+  .helper-badge .hb-sub { display: none; }
 }
 /* roster: highlight the row of the character I play */
 tr.is-me {
