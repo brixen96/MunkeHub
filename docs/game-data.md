@@ -568,3 +568,57 @@ so it refreshes every 5th flush (~2.5 min) instead of every tick.
 | Website polling | 4 small GETs per 15–20 s while a tab is open |
 
 No new API endpoints, no new database tables.
+
+---
+
+## ⚙️ In-game settings panel (v0.8.56)
+
+**Game Menu → Options → AddOns → MunkeHub.** Five toggles, all applied
+immediately — no reload.
+
+| Toggle | DB key | Effect |
+|---|---|---|
+| Auto-scan the auction house when it opens | `autoScanAH` | On `AUCTION_HOUSE_SHOW`, if the 15-min cooldown is ready, `StartAHScan()` fires after 2 s |
+| Live sync (write data every 30 seconds) | `liveFlush` | Starts/stops the `liveFlushTicker` immediately |
+| Snipe alerts (toast + sound) | `snipeAlerts` | `CheckSnipeAlert()` returns early when off — prices still upload |
+| Show the minimap button | `showMinimap` | `MiniBtn:Show()` / `:Hide()` |
+| Show auction value on bag item tooltips | `bagTooltips` | Hooks `ContainerFrameItemButton_OnEnter` |
+
+### Registration
+
+Uses the modern API when present, falls back to the old one:
+
+```lua
+if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+    local cat = Settings.RegisterCanvasLayoutCategory(SettingsPanel, "MunkeHub")
+    Settings.RegisterAddOnCategory(cat)
+elseif InterfaceOptions_AddCategory then
+    InterfaceOptions_AddCategory(SettingsPanel)
+end
+```
+
+Both paths verified present in this client (34 addons use the modern API,
+12 use the old one).
+
+### Bag tooltips (A6)
+
+`ScanPriceFor(itemID)` reads the last full scan payload
+(`{"i":<id>,"p":<copper>,"c":<count>}`) and returns the copper price. The
+`ContainerFrameItemButton_OnEnter` hook appends:
+
+```
+MunkeHub value        12g 40s
+```
+
+⚠️ Only items present in the last scan show a value — an item nobody listed
+has no price. The tooltip is silent rather than showing a wrong number.
+
+### Verified APIs
+
+| API | Status |
+|---|---|
+| `Settings.RegisterCanvasLayoutCategory` | ✅ 34 addons |
+| `InterfaceOptions_AddCategory` | ✅ 12 addons |
+| `InterfaceOptionsCheckButtonTemplate` | ✅ 6 addons |
+| `ContainerFrameItemButton_OnEnter` | ✅ 2 addons |
+| `GameFontDisableSmall` / `GameFontHighlightSmall` | ✅ 61 / 219 addons |

@@ -1,4 +1,4 @@
--- MunkeHub v0.8.55 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.56 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -29,6 +29,12 @@ local defaults = {
     ahOpen = false,  -- is the in-game AH window open right now? (helper reads)
     chatlog = true,  -- keep WoW chat logging on (helper tails it for the AI RP coach)
     minimapAngle = 220, -- minimap button position (degrees)
+    -- settings (toggled in the in-game options panel)
+    autoScanAH = true,   -- scan the AH automatically when the window opens
+    liveFlush = true,    -- write SavedVariables every 30s (no /reload needed)
+    snipeAlerts = true,  -- toast + sound when a watched item hits its target
+    showMinimap = true,  -- show the minimap button
+    bagTooltips = true,  -- show AH value on bag item tooltips
 }
 
 local function Print(msg)
@@ -37,6 +43,9 @@ end
 
 -- Forward declarations (defined further down, used by earlier handlers)
 local RosterWindow
+local MiniBtn
+local liveFlushTicker
+local bagTooltipsHooked
 
 -- copper -> "12g 40s 3c" (drops zero parts)
 local function fmtGold(copper)
@@ -835,6 +844,7 @@ end
 
 -- Fire a toast if this price meets the alert target (once per cooldown).
 local function CheckSnipeAlert(id, price)
+    if not (MunkeHubDB and MunkeHubDB.snipeAlerts) then return end
     local targets = MunkeHubDB and MunkeHubDB.snipeTargets
     if type(targets) ~= "table" then return end
     local target = tonumber(targets[id]) or tonumber(targets[tostring(id)])
@@ -1268,7 +1278,7 @@ end
 -- Minimap button: left-click = roster, right-click = AH scan window.
 -- Drag it around the minimap ring; the angle is saved.
 -- ---------------------------------------------------------------------------
-local MiniBtn = CreateFrame("Button", "MunkeHubMinimapButton", Minimap)
+MiniBtn = CreateFrame("Button", "MunkeHubMinimapButton", Minimap)
 MiniBtn:SetSize(32, 32)
 MiniBtn:SetFrameStrata("MEDIUM")
 MiniBtn:SetFrameLevel(8)
@@ -1373,6 +1383,7 @@ end
 -- builders are pure string assembly over already-cached game data.
 local function RefreshAndFlush()
     if not MunkeHubDB then return end
+    if MunkeHubDB.liveFlush == false then return end
     MunkeHubDB.syncJSON = BuildSyncJSON(true)
     MunkeHubDB.detailJSON = BuildDetailJSON()
     MunkeHubDB.bagsJSON = BuildBagsJSON()
@@ -1384,6 +1395,137 @@ local function RefreshAndFlush()
         MunkeHubDB.recipesJSON = BuildRecipesJSON()
     end
     FlushSavedVariables()
+end
+
+-- ---------------------------------------------------------------------------
+-- Settings panel (Game Menu → Options → AddOns → MunkeHub)
+--
+-- Uses the modern Settings API when present, falling back to the old
+-- InterfaceOptions_AddCategory. Every toggle writes straight into MunkeHubDB
+-- and takes effect immediately — no reload.
+-- ---------------------------------------------------------------------------
+local SettingsPanel = CreateFrame("Frame", "MunkeHubSettingsPanel")
+SettingsPanel.name = "MunkeHub"
+
+local spTitle = SettingsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+spTitle:SetPoint("TOPLEFT", 16, -16)
+spTitle:SetText("MunkeHub")
+
+local spSub = SettingsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+spSub:SetPoint("TOPLEFT", spTitle, "BOTTOMLEFT", 0, -8)
+spSub:SetWidth(520)
+spSub:SetJustifyH("LEFT")
+spSub:SetText("Guild hub settings. Changes apply immediately — no reload needed.")
+
+-- One checkbox row. Returns the checkbox so callers can refresh it.
+local function MakeCheckbox(parent, y, label, tooltip, key, onChange)
+    local cb = CreateFrame("CheckButton", nil, parent, "InterfaceOptionsCheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", 20, y)
+    cb.Text:SetText(label)
+    cb.tooltipText = tooltip
+    cb:SetScript("OnClick", function(self)
+        if MunkeHubDB then MunkeHubDB[key] = self:GetChecked() and true or false end
+        if onChange then onChange(self:GetChecked() and true or false) end
+    end)
+    cb.Refresh = function(self)
+        self:SetChecked(MunkeHubDB and MunkeHubDB[key] and true or false)
+    end
+    return cb
+end
+
+local cbAutoScan = MakeCheckbox(SettingsPanel, -60,
+    "Auto-scan the auction house when it opens",
+    "When you open the auction house and the 15-minute cooldown is ready, start a full scan automatically.",
+    "autoScanAH")
+
+local cbLiveFlush = MakeCheckbox(SettingsPanel, -92,
+    "Live sync (write data every 30 seconds)",
+    "Writes your character data to disk every 30 seconds so the website updates without /reload. Turn off if you ever see stutter.",
+    "liveFlush", function(on)
+        if on and flushApiWorks then
+            if not liveFlushTicker then
+                liveFlushTicker = C_Timer.NewTicker(LIVE_FLUSH_INTERVAL, RefreshAndFlush)
+            end
+        elseif liveFlushTicker then
+            liveFlushTicker:Cancel()
+            liveFlushTicker = nil
+        end
+    end)
+
+local cbSnipeAlerts = MakeCheckbox(SettingsPanel, -124,
+    "Snipe alerts (toast + sound)",
+    "Flash a toast and play a sound when a watched item drops to or under your target price.",
+    "snipeAlerts")
+
+local cbMinimap = MakeCheckbox(SettingsPanel, -156,
+    "Show the minimap button",
+    "Left-click opens the guild roster, right-click opens the auction house scan window.",
+    "showMinimap", function(on)
+        if MiniBtn then
+            if on then MiniBtn:Show() else MiniBtn:Hide() end
+        end
+    end)
+
+local cbBagTooltips = MakeCheckbox(SettingsPanel, -188,
+    "Show auction value on bag item tooltips",
+    "Hover an item in your bags to see what the last auction house scan says it is worth.",
+    "bagTooltips")
+
+local spHint = SettingsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+spHint:SetPoint("TOPLEFT", 20, -222)
+spHint:SetWidth(520)
+spHint:SetJustifyH("LEFT")
+spHint:SetText("Commands: /mh status · /mh roster · /mh ah · /mh scan · /mh snipe · /mh chatlog")
+
+function SettingsPanel:Refresh()
+    cbAutoScan:Refresh()
+    cbLiveFlush:Refresh()
+    cbSnipeAlerts:Refresh()
+    cbMinimap:Refresh()
+    cbBagTooltips:Refresh()
+end
+
+SettingsPanel:SetScript("OnShow", function(self) self:Refresh() end)
+
+-- Register with whichever settings system this client has.
+pcall(function()
+    if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+        local cat = Settings.RegisterCanvasLayoutCategory(SettingsPanel, "MunkeHub")
+        Settings.RegisterAddOnCategory(cat)
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(SettingsPanel)
+    end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Bag tooltips: show the last scan's value for an item (A6)
+-- ---------------------------------------------------------------------------
+local function ScanPriceFor(itemID)
+    local scan = MunkeHubDB and MunkeHubDB.ahScanJSON
+    if not scan or scan == "" or not itemID then return nil end
+    -- the scan payload is {"i":<id>,"p":<copper>,"c":<count>} triples
+    local pat = '"i":' .. itemID .. ',"p":(%d+)'
+    local price = scan:match(pat)
+    return tonumber(price)
+end
+
+-- Hook the container item tooltips (bag slots, bank, mail attachments).
+local function HookBagTooltips()
+    if not ContainerFrameItemButton_OnEnter then return end
+    hooksecurefunc("ContainerFrameItemButton_OnEnter", function(button)
+        if not (MunkeHubDB and MunkeHubDB.bagTooltips) then return end
+        local bag = button:GetParent():GetID()
+        local slot = button:GetID()
+        local link = C_Container and C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)
+        if not link then return end
+        local itemID = tonumber(link:match("item:(%d+)"))
+        if not itemID then return end
+        local copper = ScanPriceFor(itemID)
+        if not copper or copper <= 0 then return end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddDoubleLine("MunkeHub value", fmtGold(copper), 0.78, 0.64, 0.30, 1, 1, 1)
+        GameTooltip:Show()
+    end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1445,6 +1587,17 @@ core:SetScript("OnEvent", function(self, event, ...)
         if not SnipeTicker then
             SnipeTicker = C_Timer.NewTicker(SNIPE_POLL, PollSnipe)
         end
+        -- auto-scan: if the 15-min cooldown is ready, scan without a click
+        if MunkeHubDB and MunkeHubDB.autoScanAH then
+            local last = tonumber(MunkeHubDB.ahScanAt) or 0
+            if (time() - last) >= AH_SCAN_COOLDOWN and not ScanFrame.inProgress then
+                C_Timer.After(2, function()
+                    if AHIsOpen() and not ScanFrame.inProgress then
+                        StartAHScan()
+                    end
+                end)
+            end
+        end
         return
     end
 
@@ -1504,10 +1657,17 @@ core:SetScript("OnEvent", function(self, event, ...)
         -- website sees changes without waiting for /reload or logout.
         C_Timer.After(3, function()
             FlushSavedVariables() -- probe: sets flushApiWorks
-            if flushApiWorks then
-                C_Timer.NewTicker(LIVE_FLUSH_INTERVAL, RefreshAndFlush)
+            if flushApiWorks and MunkeHubDB and MunkeHubDB.liveFlush ~= false then
+                if not liveFlushTicker then
+                    liveFlushTicker = C_Timer.NewTicker(LIVE_FLUSH_INTERVAL, RefreshAndFlush)
+                end
             end
         end)
+        -- bag tooltips: hook once, the handler checks the toggle itself
+        if not bagTooltipsHooked then
+            bagTooltipsHooked = true
+            HookBagTooltips()
+        end
         return
     end
 
@@ -1521,6 +1681,7 @@ core:SetScript("OnEvent", function(self, event, ...)
         C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
     end
     UpdateMinimapPos()
+    if MunkeHubDB.showMinimap == false and MiniBtn then MiniBtn:Hide() end
 
     self:UnregisterEvent("ADDON_LOADED")
     Print("loaded — type /munkehub for commands.")

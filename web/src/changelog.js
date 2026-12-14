@@ -2,6 +2,18 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.78",
+    date: "2026-12-14",
+    entries: [
+      "New in-game settings panel: Game Menu → Options → AddOns → MunkeHub. Five toggles, all applied instantly with no reload.",
+      "Auto-scan the auction house: when you open the AH and the 15-minute cooldown is ready, the scan starts by itself.",
+      "Live sync toggle: turn the 30-second disk write off if you ever see stutter.",
+      "Snipe alerts toggle: silence the toast and sound without losing the price tracking.",
+      "Minimap button toggle: hide it if you do not want it on your minimap.",
+      "Bag tooltips: hover any item in your bags to see what the last auction house scan says it is worth.",
+    ],
+  },
+  {
     version: "0.8.77",
     date: "2026-12-14",
     entries: [
