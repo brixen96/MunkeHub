@@ -2,6 +2,17 @@
 // Newest first. Keep entries short and guild-friendly (plain English).
 export const CHANGELOG = [
   {
+    version: "0.8.77",
+    date: "2026-12-14",
+    entries: [
+      "The addon now writes your character data to disk every 30 seconds while you play — no more waiting for /reload or logout. Level-ups, gold changes, zone changes, bag changes, gear changes and profession changes flush immediately.",
+      "The helper checks the file every 3 seconds instead of 10, so a change in game reaches the website in about 1-2 seconds.",
+      "The website refreshes faster too: who is online every 15s, the guild pulse every 20s, the Gold tab every 15s, and the helper badge every 10s.",
+      "The helper badge now says 'live' when the helper is actively checking, so you can tell at a glance that the pipeline is running.",
+      "/mh status now shows whether live flush is working, how many flushes have happened and when the last one was.",
+    ],
+  },
+  {
     version: "0.8.76",
     date: "2026-12-14",
     entries: [

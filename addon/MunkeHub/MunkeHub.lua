@@ -1,4 +1,4 @@
--- MunkeHub v0.8.54 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
+-- MunkeHub v0.8.55 — private guild hub addon for Munkeklubben (WoW: Forever, RPPVP)
 --
 -- Two data paths (WoW addons CANNOT do HTTP):
 --   1. OWN stats  -> SavedVariables (syncJSON)  -> helper exe uploads
@@ -1331,6 +1331,62 @@ end)
 MiniBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- ---------------------------------------------------------------------------
+-- Live flush: write SavedVariables to disk WITHOUT a /reload
+--
+-- SavedVariables normally only hit disk on /reload or logout, which made the
+-- website lag by minutes. This client exposes SaveAddOnVariables (verified in
+-- RPHelper, which uses it for exactly this), so we can flush on demand and the
+-- helper picks the change up within one poll interval.
+--
+-- Everything is pcall-guarded and probed once: if the API is missing or
+-- silently fails, we fall back to the old behaviour (flush on /reload only)
+-- and say so in /mh status.
+-- ---------------------------------------------------------------------------
+local LIVE_FLUSH_INTERVAL = 30 -- seconds between automatic flushes
+local flushApiWorks = nil      -- nil = not probed yet, true/false = result
+local lastFlushAt = 0
+local flushCount = 0
+
+local function FlushSavedVariables()
+    if flushApiWorks == false then return false end
+    local ok = pcall(function()
+        if SaveAddOnVariables then
+            SaveAddOnVariables(ADDON_NAME)
+        elseif C_AddOns and C_AddOns.SaveAddOnVariables then
+            C_AddOns.SaveAddOnVariables(ADDON_NAME)
+        else
+            error("SaveAddOnVariables not available")
+        end
+    end)
+    if ok then
+        flushApiWorks = true
+        lastFlushAt = time()
+        flushCount = flushCount + 1
+        if MunkeHubDB then MunkeHubDB.flushCount = flushCount end
+    else
+        flushApiWorks = false
+    end
+    return ok
+end
+
+-- Rebuild every payload, then flush. Cheap enough to run every 30s: the
+-- builders are pure string assembly over already-cached game data.
+local function RefreshAndFlush()
+    if not MunkeHubDB then return end
+    MunkeHubDB.syncJSON = BuildSyncJSON(true)
+    MunkeHubDB.detailJSON = BuildDetailJSON()
+    MunkeHubDB.bagsJSON = BuildBagsJSON()
+    MunkeHubDB.questJSON = BuildQuestJSON()
+    MunkeHubDB.craftJSON = BuildCraftJSON()
+    -- recipesJSON is expensive (walks the whole recipe cache) — refresh it
+    -- only every 5th flush (~2.5 min) instead of every tick.
+    if flushCount % 5 == 0 then
+        MunkeHubDB.recipesJSON = BuildRecipesJSON()
+    end
+    FlushSavedVariables()
+end
+
+-- ---------------------------------------------------------------------------
 -- Core frame: load SavedVariables, then we're ready
 -- ---------------------------------------------------------------------------
 local core = CreateFrame("Frame", "MunkeHubFrame", UIParent)
@@ -1353,6 +1409,13 @@ core:RegisterEvent("AUCTION_HOUSE_SHOW")
 core:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
 core:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 core:RegisterEvent("AUCTION_HOUSE_CLOSED")
+-- live flush: these fire often enough to keep the website minutes-fresh
+core:RegisterEvent("PLAYER_LEVEL_UP")
+core:RegisterEvent("PLAYER_MONEY")
+core:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+core:RegisterEvent("BAG_UPDATE_DELAYED")
+core:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+core:RegisterEvent("SKILL_LINES_CHANGED")
 core:SetScript("OnEvent", function(self, event, ...)
     if event == "CHAT_MSG_ADDON" then
         local prefix, message = ...
@@ -1362,6 +1425,15 @@ core:SetScript("OnEvent", function(self, event, ...)
 
     if event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN" then
         if MunkeHubDB then MunkeHubDB.questJSON = BuildQuestJSON() end
+        FlushSavedVariables()
+        return
+    end
+
+    -- live flush: a meaningful change happened, push it to disk right away
+    if event == "PLAYER_LEVEL_UP" or event == "PLAYER_MONEY"
+        or event == "ZONE_CHANGED_NEW_AREA" or event == "BAG_UPDATE_DELAYED"
+        or event == "PLAYER_EQUIPMENT_CHANGED" or event == "SKILL_LINES_CHANGED" then
+        RefreshAndFlush()
         return
     end
 
@@ -1428,6 +1500,14 @@ core:SetScript("OnEvent", function(self, event, ...)
             tickerStarted = true
             C_Timer.NewTicker(BROADCAST_INTERVAL, BroadcastStats)
         end
+        -- live flush: probe the save API once, then flush every 30s so the
+        -- website sees changes without waiting for /reload or logout.
+        C_Timer.After(3, function()
+            FlushSavedVariables() -- probe: sets flushApiWorks
+            if flushApiWorks then
+                C_Timer.NewTicker(LIVE_FLUSH_INTERVAL, RefreshAndFlush)
+            end
+        end)
         return
     end
 
@@ -1524,7 +1604,15 @@ local function PrintStatus()
     end
 
     -- 4. disk flush (the step everyone forgets)
-    print("  on disk:        |cffffffff/reload or logout|r writes SavedVariables — the helper only reads the file")
+    if flushApiWorks == true then
+        print(string.format("  live flush:     |cff00ff96ON|r every %ds (%d flushes, last %s)",
+            LIVE_FLUSH_INTERVAL, flushCount, ago(lastFlushAt)))
+    elseif flushApiWorks == false then
+        print("  live flush:     |cffff4444unavailable|r — SavedVariables only write on /reload or logout")
+    else
+        print("  live flush:     |cffaaaaaa not probed yet|r (wait a few seconds after login)")
+    end
+    print("  on disk:        |cffffffff/reload or logout|r also writes SavedVariables — the helper only reads the file")
 end
 
 SLASH_MUNKEHUB1 = "/munkehub"

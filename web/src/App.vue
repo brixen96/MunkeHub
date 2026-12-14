@@ -3081,6 +3081,8 @@ export default {
       postToken: localStorage.getItem("munkehub_token") || "",
       tokenSource: localStorage.getItem("munkehub_token") ? "saved" : "", // "" | "saved" | "helper"
       helperStatus: null, // live state from the local helper (127.0.0.1:4714/status)
+      helperTimer: null,
+      helperTimer: null,
       // --- who am I (site-wide identity) ---
       // The character this member plays. Stored on the token server-side and
       // mirrored in localStorage so the UI is instant on reload.
@@ -3147,6 +3149,16 @@ export default {
     // Helper health: only reachable when the site is on localhost. Null means
     // "no helper here", which is normal for guild members on the public link.
     this.helperStatus = await probeHelperStatus();
+    // keep it live: re-probe every 10s while the tab is visible
+    this.helperTimer = setInterval(async () => {
+      if (document.hidden) return;
+      this.helperStatus = await probeHelperStatus();
+    }, 10000);
+    // keep it live: re-probe every 10s while the tab is visible
+    this.helperTimer = setInterval(async () => {
+      if (document.hidden) return;
+      this.helperStatus = await probeHelperStatus();
+    }, 10000);
     // Identify me from the token: my characters + my RP profiles.
     if (this.postToken) this.loadRPMe();
     try {
@@ -3181,7 +3193,7 @@ export default {
     this.loadRecipes();
     // presence dots + Guild Board (presence refreshes every 30s for live dots)
     this.loadPresence();
-    this.presenceTimer = setInterval(() => this.loadPresence(), 30000);
+    this.presenceTimer = setInterval(() => this.loadPresence(), 15000);
     this.loadBoard();
     this.loadPulse();
     this.startPulseLive();
@@ -3194,6 +3206,7 @@ export default {
   },
   beforeUnmount() {
     if (this.presenceTimer) clearInterval(this.presenceTimer);
+    if (this.helperTimer) clearInterval(this.helperTimer);
     this.stopPulseLive();
     this.stopGoldLive();
   },
@@ -3221,6 +3234,10 @@ export default {
       const h = this.helperStatus;
       if (!h) return "";
       if (!h.last_sync_ok && h.last_error) return "sync failed";
+      // prefer the poll age: it proves the helper is alive right now, even
+      // when the game has not written a new payload yet
+      const check = h.last_check_age_seconds;
+      if (check !== undefined && check < 15) return "live";
       if (h.last_sync_age_seconds === undefined) return "waiting for first sync";
       const s = h.last_sync_age_seconds;
       if (s < 60) return "synced " + s + "s ago";
@@ -3796,7 +3813,7 @@ export default {
       this.stopPulseLive();
       this.pulseTimer = setInterval(() => {
         if (this.tab === "roster" && !document.hidden) this.loadPulse();
-      }, 60000);
+      }, 20000);
     },
     stopPulseLive() {
       if (this.pulseTimer) { clearInterval(this.pulseTimer); this.pulseTimer = null; }
@@ -4128,7 +4145,7 @@ export default {
       this.stopGoldLive();
       this.goldLiveTimer = setInterval(() => {
         if (this.tab === "gold") this.loadGold(true);
-      }, 30000);
+      }, 15000);
     },
     stopGoldLive() {
       if (this.goldLiveTimer) {

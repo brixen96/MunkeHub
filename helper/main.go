@@ -47,7 +47,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.6"
+const version = "0.8.7"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -602,6 +602,7 @@ type helperState struct {
 
 	lastSyncAt   time.Time
 	lastSyncOK   bool
+	lastCheckAt  time.Time // last time the file was polled (even if unchanged)
 	lastError    string
 	lastErrorAt  time.Time
 	lastErrorEnd string // endpoint that failed
@@ -647,6 +648,9 @@ func helperStatus() map[string]any {
 	if !hstate.lastSyncAt.IsZero() {
 		out["last_sync_at"] = hstate.lastSyncAt.UTC().Format(time.RFC3339)
 		out["last_sync_age_seconds"] = int64(time.Since(hstate.lastSyncAt).Seconds())
+	}
+	if !hstate.lastCheckAt.IsZero() {
+		out["last_check_age_seconds"] = int64(time.Since(hstate.lastCheckAt).Seconds())
 	}
 	if hstate.lastError != "" {
 		out["last_error"] = hstate.lastError
@@ -709,7 +713,7 @@ func main() {
 	token := flag.String("token", "", "personal token from the MunkeHub admin (required)")
 	apiURL := flag.String("api", "http://localhost:4711", "MunkeHub API base URL")
 	file := flag.String("file", "", "path to MunkeHub.lua SavedVariables (default: auto-detect)")
-	interval := flag.Duration("interval", 10*time.Second, "how often to check the file")
+	interval := flag.Duration("interval", 3*time.Second, "how often to check the file")
 	once := flag.Bool("once", false, "sync once and exit (for testing)")
 	install := flag.Bool("install", false, "start automatically with Windows (hidden, no window)")
 	uninstall := flag.Bool("uninstall", false, "remove automatic startup")
@@ -931,6 +935,11 @@ func main() {
 			logf("stat error: %v", err)
 			return
 		}
+		// keep the status snapshot fresh even when nothing changed, so the
+		// website badge shows a live "last checked" age rather than a stale one
+		hstate.mu.Lock()
+		hstate.lastCheckAt = time.Now()
+		hstate.mu.Unlock()
 		if info.ModTime().Equal(lastMod) && info.Size() == lastSize {
 			debugf("file unchanged (mod %s, %d bytes)", info.ModTime().Format("15:04:05"), info.Size())
 			return // unchanged since last sync

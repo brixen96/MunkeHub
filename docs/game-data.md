@@ -499,3 +499,72 @@ blocks a public page from fetching loopback.
 `last_sync_ok: false, last_error: "API 401: invalid token",
 last_error_endpoint: "/api/v1/characters"`. Both states confirmed in the
 browser (green "synced 1m ago", red "sync failed").
+
+---
+
+## ⚡ Live pipeline (v0.8.77)
+
+The old pipeline was slow by design: SavedVariables only hit disk on `/reload`
+or logout, so the website could lag by minutes. That is now fixed.
+
+### The unlock: `SaveAddOnVariables`
+
+This client exposes `SaveAddOnVariables` (and `C_AddOns.SaveAddOnVariables`),
+which flushes SavedVariables to disk **without a reload**. Verified in
+`RPHelper`, which uses it for exactly this purpose.
+
+```lua
+local function FlushSavedVariables()
+    if flushApiWorks == false then return false end
+    local ok = pcall(function()
+        if SaveAddOnVariables then SaveAddOnVariables(ADDON_NAME)
+        elseif C_AddOns and C_AddOns.SaveAddOnVariables then C_AddOns.SaveAddOnVariables(ADDON_NAME)
+        else error("SaveAddOnVariables not available") end
+    end)
+    ...
+end
+```
+
+⚠️ **Probed once, then trusted.** If the API is missing or silently fails,
+`flushApiWorks` becomes `false` and the addon falls back to the old
+flush-on-reload behaviour. `/mh status` says which mode is active.
+
+### Cadence
+
+| Stage | Before | Now |
+|---|---|---|
+| Addon → disk | `/reload` or logout only | **every 30 s** + immediately on level-up, money, zone, bags, gear, professions |
+| Helper file poll | 10 s | **3 s** |
+| Helper → API | on file change | on file change (so ~1–2 s after the addon writes) |
+| Website presence | 30 s | **15 s** |
+| Website guild pulse | 60 s | **20 s** |
+| Website Gold tab | 30 s | **15 s** |
+| Website helper badge | once at load | **10 s** |
+
+**Measured:** a changed payload on disk reached the API in **1.5 s**.
+
+### Addon events that flush immediately
+
+| Event | Why |
+|---|---|
+| `PLAYER_LEVEL_UP` | level is the headline stat |
+| `PLAYER_MONEY` | gold changes constantly |
+| `ZONE_CHANGED_NEW_AREA` | "where is everyone" |
+| `BAG_UPDATE_DELAYED` | bag value / auction view |
+| `PLAYER_EQUIPMENT_CHANGED` | ilvl + gear detail |
+| `SKILL_LINES_CHANGED` | profession skill-ups |
+| `QUEST_LOG_UPDATE` / `QUEST_ACCEPTED` / `QUEST_TURNED_IN` | quest log |
+
+`recipesJSON` is the one expensive builder (it walks the whole recipe cache),
+so it refreshes every 5th flush (~2.5 min) instead of every tick.
+
+### Cost
+
+| Item | Impact |
+|---|---|
+| Disk writes | 1 file write per 30 s while playing — negligible |
+| Helper CPU | one `stat()` every 3 s — negligible |
+| API requests | only when the file actually changed |
+| Website polling | 4 small GETs per 15–20 s while a tab is open |
+
+No new API endpoints, no new database tables.
