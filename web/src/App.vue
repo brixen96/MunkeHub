@@ -112,9 +112,9 @@
           </select>
         </div>
 
-        <!-- helper health: only visible when the local helper answers -->
-        <div v-if="helperStatus" class="helper-badge"
-             :class="helperStatus.last_sync_ok ? 'ok' : 'bad'"
+        <!-- helper health: local probe, or the state the helper pushed to the API -->
+        <div v-if="helperView" class="helper-badge"
+             :class="helperView.last_sync_ok ? 'ok' : 'bad'"
              :title="helperBadgeTitle">
           <span class="hb-dot"></span>
           <span class="hb-text">Helper</span>
@@ -2818,7 +2818,7 @@
 </template>
 
 <script>
-import { api, WEB_VERSION, probeHelperToken, probeHelperStatus, takeTokenFromHash } from "./api";
+import { api, WEB_VERSION, probeHelperToken, probeHelperStatus, helperStatusApi, takeTokenFromHash } from "./api";
 import { CHANGELOG } from "./changelog";
 import { GUIDES } from "./guides";
 import { RECIPES } from "./recipes";
@@ -3081,7 +3081,7 @@ export default {
       postToken: localStorage.getItem("munkehub_token") || "",
       tokenSource: localStorage.getItem("munkehub_token") ? "saved" : "", // "" | "saved" | "helper"
       helperStatus: null, // live state from the local helper (127.0.0.1:4714/status)
-      helperTimer: null,
+      helperReported: null, // state the helper pushed to the API (works from anywhere)
       helperTimer: null,
       // --- who am I (site-wide identity) ---
       // The character this member plays. Stored on the token server-side and
@@ -3153,12 +3153,9 @@ export default {
     this.helperTimer = setInterval(async () => {
       if (document.hidden) return;
       this.helperStatus = await probeHelperStatus();
+      this.loadHelperReported();
     }, 10000);
-    // keep it live: re-probe every 10s while the tab is visible
-    this.helperTimer = setInterval(async () => {
-      if (document.hidden) return;
-      this.helperStatus = await probeHelperStatus();
-    }, 10000);
+    this.loadHelperReported();
     // Identify me from the token: my characters + my RP profiles.
     if (this.postToken) this.loadRPMe();
     try {
@@ -3229,23 +3226,35 @@ export default {
   },
   computed: {
     // --- Helper badge ---------------------------------------------------
+    // Prefer the local probe (instant, no token needed). Fall back to the
+    // state the helper pushed to the API, which works from the public link.
+    helperView() {
+      if (this.helperStatus) return this.helperStatus;
+      if (this.helperReported && this.helperReported.reported) return this.helperReported;
+      return null;
+    },
     // Short text under "Helper": last sync age, or the failure reason.
     helperBadgeSub() {
-      const h = this.helperStatus;
+      const h = this.helperView;
       if (!h) return "";
       if (!h.last_sync_ok && h.last_error) return "sync failed";
       // prefer the poll age: it proves the helper is alive right now, even
       // when the game has not written a new payload yet
       const check = h.last_check_age_seconds;
       if (check !== undefined && check < 15) return "live";
-      if (h.last_sync_age_seconds === undefined) return "waiting for first sync";
-      const s = h.last_sync_age_seconds;
+      // the API report has no age field — derive it from the timestamp
+      let s = h.last_sync_age_seconds;
+      if (s === undefined && h.last_sync_at) {
+        const t = this.parseServerTime(h.last_sync_at);
+        if (!isNaN(t)) s = Math.max(0, Math.round((Date.now() - t) / 1000));
+      }
+      if (s === undefined) return "waiting for first sync";
       if (s < 60) return "synced " + s + "s ago";
       if (s < 3600) return "synced " + Math.floor(s / 60) + "m ago";
       return "synced " + Math.floor(s / 3600) + "h ago";
     },
     helperBadgeTitle() {
-      const h = this.helperStatus;
+      const h = this.helperView;
       if (!h) return "";
       const lines = [
         "MunkeHub helper v" + h.version,
@@ -3256,6 +3265,9 @@ export default {
       if (h.last_sync_at) lines.push("last sync: " + h.last_sync_at);
       if (h.last_error) {
         lines.push("last error (" + (h.last_error_endpoint || "?") + "): " + h.last_error);
+      }
+      if (this.helperReported && !this.helperStatus) {
+        lines.push("reported via the API (not this PC)");
       }
       return lines.join("\n");
     },
@@ -3795,6 +3807,17 @@ export default {
       if (!iso) return "";
       const t = this.parseServerTime(iso);
       return isNaN(t) ? "" : new Date(t).toLocaleString();
+    },
+    // Helper health reported through the API (H2). Works from the public link
+    // too, because the helper pushes its state to the server.
+    async loadHelperReported() {
+      if (!this.postToken) { this.helperReported = null; return; }
+      try {
+        const r = await helperStatusApi(this.postToken);
+        this.helperReported = r && r.reported ? r : null;
+      } catch {
+        this.helperReported = null;
+      }
     },
     // --- Guild pulse ---------------------------------------------------
     // Merged "what has the guild been doing" feed. Public, cheap, and

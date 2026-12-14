@@ -622,3 +622,92 @@ has no price. The tooltip is silent rather than showing a wrong number.
 | `InterfaceOptionsCheckButtonTemplate` | ✅ 6 addons |
 | `ContainerFrameItemButton_OnEnter` | ✅ 2 addons |
 | `GameFontDisableSmall` / `GameFontHighlightSmall` | ✅ 61 / 219 addons |
+
+---
+
+## 📮 Helper error reporting (v0.8.79)
+
+The badge in v0.8.76 only worked on the PC running the helper, because it
+probed `127.0.0.1:4714` — and Chrome blocks a public page from reaching
+loopback. Failures stayed in `helper.log` on that member's disk.
+
+Now the helper **pushes** its state to the API, so any device can read it.
+
+```
+helper (hidden)                          API                    browser
+  │                                       │                       │
+  │ POST /helper/report                   │                       │
+  │  {version, file, api, sync_count,     │                       │
+  │   last_sync_ok, last_sync_at,         │                       │
+  │   last_error, last_error_endpoint}    │                       │
+  ├──────────────────────────────────────>│ helper_status table   │
+  │                                       │                       │
+  │  (on every sync/error + 60s keepalive)│  GET /helper/status   │
+  │                                       │<──────────────────────┤
+  │                                       │  {reported, live, …}  │
+```
+
+### Table
+
+```sql
+CREATE TABLE IF NOT EXISTS helper_status (
+    token_id            INTEGER PRIMARY KEY,   -- one row per member
+    version             TEXT NOT NULL DEFAULT '',
+    file                TEXT NOT NULL DEFAULT '',
+    api                 TEXT NOT NULL DEFAULT '',
+    sync_count          INTEGER NOT NULL DEFAULT 0,
+    last_sync_ok        INTEGER NOT NULL DEFAULT 0,
+    last_sync_at        TEXT NOT NULL DEFAULT '',
+    last_error          TEXT NOT NULL DEFAULT '',
+    last_error_at       TEXT NOT NULL DEFAULT '',
+    last_error_endpoint TEXT NOT NULL DEFAULT '',
+    uptime_seconds      INTEGER NOT NULL DEFAULT 0,
+    reported_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+```
+
+One row per token, overwritten on every report — no history, no growth.
+
+### Endpoints
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `POST /api/v1/helper/report` | member token | helper pushes its state |
+| `GET /api/v1/helper/status` | member token | website reads its own helper state |
+
+### Helper side
+
+| Piece | Detail |
+|---|---|
+| `reportToAPI()` | POSTs `helperStatus()` as JSON |
+| `startReporter()` | reports immediately at startup, then on every `reportNow` nudge, plus a 60 s keepalive |
+| `nudgeReport()` | buffered channel (size 1) — `recordSync()` and `recordError()` fire it, so a change is reported within milliseconds |
+| `reportNow` | never blocks the sync loop; a pending signal already covers the change |
+
+### Website side
+
+`helperView` computed prefers the **local probe** (instant, no token) and falls
+back to `helperReported` from the API. The tooltip adds
+`reported via the API (not this PC)` when the fallback is in use.
+
+`live` is computed server-side: a report younger than 2 minutes. The helper
+reports every 60 s, so two missed reports means it stopped.
+
+### Privacy
+
+- The report contains **no token** — the token is only the `Authorization` header.
+- The file path is truncated to its last 200 characters (`…` prefix) so a full
+  home directory never lands in the database.
+- Error messages are capped at 300 characters.
+- A member can only read **their own** row (`WHERE token_id = ?`).
+
+### Verified
+
+| Scenario | Result |
+|---|---|
+| Helper starts | `reported: true, live: true` within 1 s |
+| Successful sync | `sync_count: 1, last_sync_ok: true` immediately |
+| Bad token | report rejected (401) — the last good row is **not** overwritten |
+| API unreachable | helper logs it, last good row stays intact |
+| Local probe down, API up | badge shows `synced 1m ago` + `reported via the API (not this PC)` |
+| Local probe up | badge shows `live` (local wins) |

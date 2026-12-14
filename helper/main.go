@@ -47,7 +47,7 @@ import (
 )
 
 // version MUST match helperVersion in api/main.go.
-const version = "0.8.7"
+const version = "0.8.8"
 
 // defaultAPI is the public MunkeHub link — used when a first-run user just
 // presses Enter at the server-address prompt.
@@ -135,17 +135,17 @@ func startPresence(apiURL, token string, getContent func() []byte) {
 			// is the in-game auction house window open? (addon writes ahOpen)
 			// SavedVariables only flush on /reload, so this is best-effort and
 			// may lag — the addon also keeps the live poll fresh while open.
-				observedAHOpen := false
-				if content := getContent(); content != nil {
-					if m := ahOpenRe.FindSubmatch(content); m != nil {
-						observedAHOpen = string(m[1]) == "true"
-					}
+			observedAHOpen := false
+			if content := getContent(); content != nil {
+				if m := ahOpenRe.FindSubmatch(content); m != nil {
+					observedAHOpen = string(m[1]) == "true"
 				}
-				if observedAHOpen != lastAHOpen {
-					lastAHOpen = observedAHOpen
-					logf("presence: AH window %s", map[bool]string{true: "OPEN", false: "closed"}[observedAHOpen])
-				}
-				body, _ := json.Marshal(map[string]any{"name": name, "online": online, "ah_open": observedAHOpen})
+			}
+			if observedAHOpen != lastAHOpen {
+				lastAHOpen = observedAHOpen
+				logf("presence: AH window %s", map[bool]string{true: "OPEN", false: "closed"}[observedAHOpen])
+			}
+			body, _ := json.Marshal(map[string]any{"name": name, "online": online, "ah_open": observedAHOpen})
 			req, err := http.NewRequest("POST", strings.TrimRight(apiURL, "/")+"/api/v1/presence", bytes.NewReader(body))
 			if err != nil {
 				continue
@@ -612,23 +612,36 @@ type helperState struct {
 
 var hstate = &helperState{startedAt: time.Now()}
 
+// reportNow nudges the reporter loop to push state immediately. Buffered so a
+// signal is never lost and never blocks the sync loop.
+var reportNow = make(chan struct{}, 1)
+
+func nudgeReport() {
+	select {
+	case reportNow <- struct{}{}:
+	default: // already pending — one report covers it
+	}
+}
+
 // recordSync notes a successful file sync.
 func recordSync() {
 	hstate.mu.Lock()
-	defer hstate.mu.Unlock()
 	hstate.lastSyncAt = time.Now()
 	hstate.lastSyncOK = true
 	hstate.syncCount++
+	hstate.mu.Unlock()
+	nudgeReport()
 }
 
 // recordError notes a failed POST so the website can show what broke.
 func recordError(endpoint string, err error) {
 	hstate.mu.Lock()
-	defer hstate.mu.Unlock()
 	hstate.lastSyncOK = false
 	hstate.lastError = err.Error()
 	hstate.lastErrorAt = time.Now()
 	hstate.lastErrorEnd = endpoint
+	hstate.mu.Unlock()
+	nudgeReport()
 }
 
 // helperStatus is the JSON served on /status. Never includes the token.
@@ -637,13 +650,13 @@ func helperStatus() map[string]any {
 	defer hstate.mu.Unlock()
 
 	out := map[string]any{
-		"ok":         true,
-		"version":    version,
+		"ok":             true,
+		"version":        version,
 		"uptime_seconds": int64(time.Since(hstate.startedAt).Seconds()),
-		"file":       hstate.filePath,
-		"api":        hstate.apiURL,
-		"sync_count": hstate.syncCount,
-		"last_sync_ok": hstate.lastSyncOK,
+		"file":           hstate.filePath,
+		"api":            hstate.apiURL,
+		"sync_count":     hstate.syncCount,
+		"last_sync_ok":   hstate.lastSyncOK,
 	}
 	if !hstate.lastSyncAt.IsZero() {
 		out["last_sync_at"] = hstate.lastSyncAt.UTC().Format(time.RFC3339)
@@ -660,15 +673,73 @@ func helperStatus() map[string]any {
 	return out
 }
 
+// reportToAPI pushes the helper's state to the MunkeHub API so the website can
+// show failures instead of hiding them in helper.log (H2). Called on every
+// state change and as a 60s keepalive. Failures here are logged but never
+// retried aggressively — the next tick tries again.
+func reportToAPI(apiURL, token string) {
+	st := helperStatus()
+	body, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost,
+		strings.TrimRight(apiURL, "/")+"/api/v1/helper/report", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 10 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		debugf("helper report: %v", err)
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		debugf("helper report: HTTP %d", res.StatusCode)
+		return
+	}
+	debugf("helper report: ok")
+}
+
+// startReporter pushes helper state immediately on every sync/error, plus a
+// 60s keepalive so the website can tell a quiet helper from a dead one.
+func startReporter(apiURL, token string) {
+	go func() {
+		var lastPost time.Time
+		// report once immediately so the website knows about us right away
+		reportToAPI(apiURL, token)
+		lastPost = time.Now()
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-reportNow:
+				// a sync or error just happened — push it right away
+				reportToAPI(apiURL, token)
+				lastPost = time.Now()
+			case <-ticker.C:
+				if time.Since(lastPost) >= 60*time.Second {
+					reportToAPI(apiURL, token)
+					lastPost = time.Now()
+				}
+			}
+		}
+	}()
+}
+
 // startTokenServer serves the member's token on 127.0.0.1 so the MunkeHub
 // website can pick it up automatically — no more pasting tokens into the
 // browser. Loopback only: the listener binds 127.0.0.1, so nothing on the
 // LAN (or the internet) can reach it. The website probes this on load.
 //
 // Endpoints:
-//   GET /token  -> {"token":"…","version":"0.8.0"}  (CORS: any localhost page)
-//   GET /health -> {"ok":true}
-//   GET /status -> live helper state (see helperStatus)
+//
+//	GET /token  -> {"token":"…","version":"0.8.0"}  (CORS: any localhost page)
+//	GET /health -> {"ok":true}
+//	GET /status -> live helper state (see helperStatus)
 func startTokenServer(token string) {
 	mux := http.NewServeMux()
 	cors := func(h http.HandlerFunc) http.HandlerFunc {
@@ -881,6 +952,9 @@ func main() {
 		}
 		return b
 	})
+
+	// helper health: push state to the API so the website can show failures
+	startReporter(*apiURL, *token)
 
 	// RP chat log: tail Logs/WoWChatLog.txt and upload new lines so the
 	// website's AI RP coach can see what is being said in game.

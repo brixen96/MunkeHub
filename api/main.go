@@ -26,11 +26,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const version = "0.8.78"
+const version = "0.8.79"
 
 // helperVersion MUST match `version` in helper/main.go — it tells helpers
 // whether a newer exe is available (see scripts/build-download.ps1).
-const helperVersion = "0.8.7"
+const helperVersion = "0.8.8"
 
 type Announcement struct {
 	ID        int64     `json:"id"`
@@ -41,9 +41,9 @@ type Announcement struct {
 
 type Character struct {
 	ID          int64     `json:"id"`
-	TokenID     int64     `json:"token_id"`   // account that synced it (alts share one)
-	Name        string    `json:"name"`       // first name — also the row key
-	LastName    string    `json:"last_name"`  // Forever surname (display only)
+	TokenID     int64     `json:"token_id"`  // account that synced it (alts share one)
+	Name        string    `json:"name"`      // first name — also the row key
+	LastName    string    `json:"last_name"` // Forever surname (display only)
 	Realm       string    `json:"realm"`
 	Race        string    `json:"race"`
 	Class       string    `json:"class"`
@@ -53,11 +53,11 @@ type Character struct {
 	SpecIcon    int       `json:"spec_icon"` // spec icon texture fileID
 	Bid         int64     `json:"bid"`       // Blizzard character ID (3D render)
 	Zone        string    `json:"zone"`
-	Played      int       `json:"played"`    // seconds
+	Played      int       `json:"played"`      // seconds
 	Professions string    `json:"professions"` // comma-separated names (Tailoring,Enchanting)
 	ProfLevels  string    `json:"prof_levels"` // "Tailoring:225,Enchanting:5" — skill levels
-	Gold        int64     `json:"gold"`      // copper — for the epic mount goal
-	Detail      string    `json:"detail"`    // gear JSON array (empty if not synced)
+	Gold        int64     `json:"gold"`        // copper — for the epic mount goal
+	Detail      string    `json:"detail"`      // gear JSON array (empty if not synced)
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -167,6 +167,11 @@ func main() {
 		// Presence: helper heartbeats (token) + roster online dots (public)
 		api.POST("/presence", requireToken(db), func(c *gin.Context) { upsertPresence(c, db) })
 		api.GET("/presence", func(c *gin.Context) { listPresence(c, db) })
+
+		// helper health reporting (H2): the helper pushes its own state so the
+		// website can show failures instead of hiding them in helper.log
+		api.POST("/helper/report", requireToken(db), func(c *gin.Context) { helperReport(c, db) })
+		api.GET("/helper/status", requireToken(db), func(c *gin.Context) { helperStatusGet(c, db) })
 
 		// Guild Board: crafting orders + events (reads public, writes member token)
 		api.GET("/board", func(c *gin.Context) { boardData(c, db) })
@@ -370,6 +375,20 @@ func migrate(db *sql.DB) error {
 			online    INTEGER NOT NULL DEFAULT 0,
 			last_seen TEXT NOT NULL DEFAULT (datetime('now')),
 			ah_open   INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS helper_status (
+			token_id            INTEGER PRIMARY KEY,
+			version             TEXT NOT NULL DEFAULT '',
+			file                TEXT NOT NULL DEFAULT '',
+			api                 TEXT NOT NULL DEFAULT '',
+			sync_count          INTEGER NOT NULL DEFAULT 0,
+			last_sync_ok        INTEGER NOT NULL DEFAULT 0,
+			last_sync_at        TEXT NOT NULL DEFAULT '',
+			last_error          TEXT NOT NULL DEFAULT '',
+			last_error_at       TEXT NOT NULL DEFAULT '',
+			last_error_endpoint TEXT NOT NULL DEFAULT '',
+			uptime_seconds      INTEGER NOT NULL DEFAULT 0,
+			reported_at         TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 		CREATE TABLE IF NOT EXISTS orders (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -853,13 +872,13 @@ func flushCharacters(c *gin.Context, db *sql.DB) {
 // upsertDetail stores spec/zone/gear detail for the caller's own character.
 func upsertDetail(c *gin.Context, db *sql.DB) {
 	var in struct {
-		Name      string `json:"name" binding:"required"`
-		Realm     string `json:"realm"`
-		Spec      string `json:"spec"`
-		SpecIcon  int    `json:"spec_icon"`
-		Zone      string `json:"zone"`
-		Played    int    `json:"played"`
-		Gear   []struct {
+		Name     string `json:"name" binding:"required"`
+		Realm    string `json:"realm"`
+		Spec     string `json:"spec"`
+		SpecIcon int    `json:"spec_icon"`
+		Zone     string `json:"zone"`
+		Played   int    `json:"played"`
+		Gear     []struct {
 			Slot string `json:"slot"`
 			Name string `json:"name"`
 			ILvl int    `json:"ilvl"`
@@ -938,8 +957,8 @@ type charIn struct {
 	ILvl        float64 `json:"ilvl"`
 	Bid         int64   `json:"bid"`
 	Professions string  `json:"professions"` // comma-separated names
-	ProfLevels  string  `json:"prof_levels"`  // "Tailoring:225,..."
-	Gold        int64   `json:"gold"`         // copper
+	ProfLevels  string  `json:"prof_levels"` // "Tailoring:225,..."
+	Gold        int64   `json:"gold"`        // copper
 }
 
 func upsertCharacter(c *gin.Context, db *sql.DB) {
